@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdarg>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -254,95 +255,180 @@ namespace AliceMod
 		// ---- Unlock feedback (alice_unlock_fx.cpp) ---------------------------------------------------------------
 
 		constexpr int kRate = 48000;
-		constexpr double kNoteHz[3] = { 659.26, 987.77, 1318.51 }; // E5, B5, E6
-		constexpr double kNoteAt[3] = { 0.0, 0.11, 0.22 };
+		constexpr double kTwoPi = 6.283185307179586;
 
-		std::vector<float> Chime()
+		// One sound per popup style. Each is synthesised here (a stand-in shaped after that console's unlock sound);
+		// a real recording dropped in as Achievements/sounds/<key>.wav (16-bit PCM) plays instead.
+		// The vibration taps land on the same note times.
+		struct Voice { double at, hz, amp, decay; int timbre; }; // timbre: 0 bell, 1 soft synth, 2 pluck, 3 glass
+		struct Cue { const wchar_t* key; double length; std::vector<Voice> voices; double whoosh; };
+
+		const Cue& CueFor(int style)
 		{
-			const int frames = int(kRate * 1.8);
+			static const Cue cues[6] = {
+				// Alice: the rising E chime
+				{ L"alice", 1.8, { { 0.00, 659.26, 1.0, 3.0, 0 }, { 0.11, 987.77, 1.0, 3.0, 0 }, { 0.22, 1318.51, 1.0, 3.0, 0 } }, 0.0 },
+				// Xbox 360: the soft two-note synth "bloop", second note a fifth up, rounded and short
+				{ L"x360", 1.0, { { 0.00, 587.33, 0.9, 7.0, 1 }, { 0.10, 880.00, 1.0, 5.0, 1 } }, 0.0 },
+				// Xbox One / Series: a short airy swell, then a bright three-note glassy chord
+				{ L"xone", 1.6, { { 0.20, 1046.50, 0.8, 4.0, 3 }, { 0.20, 1318.51, 0.6, 4.0, 3 }, { 0.20, 1567.98, 0.5, 4.0, 3 } }, 0.20 },
+				// PS3: one quiet bell "ding" with a faint echo
+				{ L"ps3", 1.6, { { 0.00, 1567.98, 1.0, 3.5, 0 }, { 0.16, 1567.98, 0.25, 4.0, 0 } }, 0.0 },
+				// PS4: two quick soft plucks going up
+				{ L"ps4", 1.2, { { 0.00, 1174.66, 0.9, 6.0, 2 }, { 0.09, 1760.00, 1.0, 5.0, 2 } }, 0.0 },
+				// PS5: a light glassy arpeggio
+				{ L"ps5", 1.6, { { 0.00, 1318.51, 0.7, 4.5, 3 }, { 0.07, 1661.22, 0.8, 4.5, 3 }, { 0.14, 1975.53, 1.0, 3.5, 3 } }, 0.0 },
+			};
+			return cues[std::clamp(style, 0, 5)];
+		}
+
+		std::vector<float> Render(const Cue& cue)
+		{
+			const int frames = int(kRate * cue.length);
 			std::vector<float> out(size_t(frames) * 2, 0.0f);
-			const double two_pi = 6.283185307179586;
+			uint32_t noise = 0x1234567;
+			double lp = 0.0;
 			for (int i = 0; i < frames; ++i)
 			{
 				const double t = double(i) / kRate;
 				double l = 0, r = 0;
-				for (int n = 0; n < 3; ++n)
+				for (size_t n = 0; n < cue.voices.size(); ++n)
 				{
-					const double u = t - kNoteAt[n];
+					const Voice& v = cue.voices[n];
+					const double u = t - v.at;
 					if (u < 0) continue;
-					const double attack = std::min(1.0, u / 0.004);
-					const double f = kNoteHz[n];
-					const double v = attack * (std::sin(two_pi * f * u) * std::exp(-u * 3.0) +
-						0.35 * std::sin(two_pi * f * 2.0 * u) * std::exp(-u * 6.0) +
-						0.12 * std::sin(two_pi * f * 3.0 * u) * std::exp(-u * 10.0) +
-						0.06 * std::sin(two_pi * f * 4.2 * u) * std::exp(-u * 16.0));
-					const double pan = 0.3 + 0.2 * n;
-					l += v * (1.0 - pan) * 2.0;
-					r += v * pan * 2.0;
+					const double f = v.hz;
+					double x = 0;
+					switch (v.timbre)
+					{
+						case 0: // bell: inharmonic partials
+							x = std::min(1.0, u / 0.003) * (std::sin(kTwoPi * f * u) * std::exp(-u * v.decay) +
+								0.30 * std::sin(kTwoPi * f * 2.76 * u) * std::exp(-u * v.decay * 2.2) +
+								0.12 * std::sin(kTwoPi * f * 5.40 * u) * std::exp(-u * v.decay * 4.0));
+							break;
+						case 1: // soft synth: slow attack, slight upward glide, a little FM body
+						{
+							const double glide = f * (1.0 + 0.015 * std::exp(-u * 30.0));
+							const double fm = 0.8 * std::exp(-u * 8.0) * std::sin(kTwoPi * glide * 2.0 * u);
+							x = std::min(1.0, u / 0.02) * std::exp(-u * v.decay) * std::sin(kTwoPi * glide * u + fm);
+							break;
+						}
+						case 2: // pluck
+							x = std::min(1.0, u / 0.002) * (std::sin(kTwoPi * f * u) * std::exp(-u * v.decay) +
+								0.25 * std::sin(kTwoPi * f * 2.0 * u) * std::exp(-u * v.decay * 2.5));
+							break;
+						default: // glass: pure with a shimmering octave
+							x = std::min(1.0, u / 0.004) * std::exp(-u * v.decay) * (std::sin(kTwoPi * f * u) +
+								0.2 * std::sin(kTwoPi * f * 2.003 * u) * (0.6 + 0.4 * std::sin(kTwoPi * 5.0 * u)));
+							break;
+					}
+					const double pan = cue.voices.size() > 1 ? 0.35 + 0.3 * double(n) / (cue.voices.size() - 1) : 0.5;
+					l += v.amp * x * (1.0 - pan) * 2.0;
+					r += v.amp * x * pan * 2.0;
 				}
-				const double body = 0.3 * std::min(1.0, t / 0.01) * std::sin(two_pi * 329.63 * t) * std::exp(-t * 2.2);
-				out[size_t(i) * 2] = float(l + body);
-				out[size_t(i) * 2 + 1] = float(r + body);
+				if (cue.whoosh > 0 && t < cue.whoosh + 0.25)
+				{
+					noise = noise * 1664525u + 1013904223u;
+					const double w = (double(noise >> 8) / 8388608.0 - 1.0);
+					lp += (w - lp) * 0.08; // soft low-pass
+					const double env = t < cue.whoosh ? t / cue.whoosh : std::exp(-(t - cue.whoosh) * 14.0);
+					l += 0.5 * lp * env; r += 0.5 * lp * env;
+				}
+				out[size_t(i) * 2] = float(l);
+				out[size_t(i) * 2 + 1] = float(r);
 			}
 			float peak = 0;
 			for (const float s : out) peak = std::max(peak, std::fabs(s));
-			for (float& s : out) s *= 0.45f / peak;
+			if (peak > 0) for (float& s : out) s *= 0.45f / peak;
 			return out;
 		}
 
-		// The chime as a 16-bit PCM WAV in memory, played with PlaySound (winmm works under Proton).
-		const std::vector<uint8_t>& ChimeWav()
+		std::vector<uint8_t> ToWav(const std::vector<float>& s)
 		{
-			static const std::vector<uint8_t> wav = [] {
-				const std::vector<float> s = Chime();
-				const uint32_t data = uint32_t(s.size() * 2), riff = 36 + data, fmtLen = 16, rate = kRate, bps = rate * 4;
-				const uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
-				std::vector<uint8_t> w;
-				auto put = [&](const void* p, size_t n) { w.insert(w.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
-				put("RIFF", 4); put(&riff, 4); put("WAVEfmt ", 8); put(&fmtLen, 4); put(&pcm, 2); put(&ch, 2);
-				put(&rate, 4); put(&bps, 4); put(&align, 2); put(&bits, 2); put("data", 4); put(&data, 4);
-				for (const float v : s)
-				{
-					const int16_t q = int16_t(std::lround(v * 32767.0f));
-					put(&q, 2);
-				}
-				return w;
-			}();
-			return wav;
+			const uint32_t data = uint32_t(s.size() * 2), riff = 36 + data, fmtLen = 16, rate = kRate, bps = rate * 4;
+			const uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
+			std::vector<uint8_t> w;
+			auto put = [&](const void* p, size_t n) { w.insert(w.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+			put("RIFF", 4); put(&riff, 4); put("WAVEfmt ", 8); put(&fmtLen, 4); put(&pcm, 2); put(&ch, 2);
+			put(&rate, 4); put(&bps, 4); put(&align, 2); put(&bits, 2); put("data", 4); put(&data, 4);
+			for (const float v : s)
+			{
+				const int16_t q = int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+				put(&q, 2);
+			}
+			return w;
 		}
 
-		// Two firm taps on the first notes, then a full pulse on the last that fades out (0.82 s).
-		void VibrationPattern()
+		// Synthesised WAVs, built once per style (PlaySound with SND_MEMORY needs the buffer to stay alive)
+		std::mutex g_wavMutex;
+		const std::vector<uint8_t>& CueWav(int style)
+		{
+			static std::vector<uint8_t> wavs[6];
+			std::lock_guard<std::mutex> lock(g_wavMutex);
+			std::vector<uint8_t>& w = wavs[std::clamp(style, 0, 5)];
+			if (w.empty()) w = ToWav(Render(CueFor(style)));
+			return w;
+		}
+
+		std::wstring DropInWav(int style)
+		{
+			wchar_t path[MAX_PATH];
+			HMODULE self = nullptr;
+			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&CueFor, &self);
+			if (!GetModuleFileNameW(self, path, MAX_PATH)) return L"";
+			std::wstring p = path;
+			p = p.substr(0, p.find_last_of(L'\\') + 1) + L"Achievements\\sounds\\" + CueFor(style).key + L".wav";
+			return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES ? p : L"";
+		}
+
+		// Firm taps on every note but the last, then a full pulse on the last that fades out.
+		void VibrationPattern(std::vector<double> notes)
 		{
 			const double start = Now();
 			auto at = [&](double s) {
 				const double wait = start + s - Now();
 				if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
 			};
-			g_rumbleUntil = start + 0.9; // the game's per-frame rumble writes would replace the pattern
-			at(kNoteAt[0]);
-			SendRumble(0xFFFF, 0xFFFF, 90);
-			at(kNoteAt[1]);
-			SendRumble(0xFFFF, 0xFFFF, 90);
-			at(kNoteAt[2]);
+			if (notes.empty()) notes.push_back(0.0);
+			const double last = notes.back();
+			g_rumbleUntil = start + last + 0.7; // the game's per-frame rumble writes would replace the pattern
+			for (size_t i = 0; i + 1 < notes.size(); ++i)
+			{
+				if (i > 0 && notes[i] - notes[i - 1] < 0.03) continue; // a chord: one tap
+				at(notes[i]);
+				SendRumble(0xFFFF, 0xFFFF, 90);
+			}
+			at(last);
 			for (int step = 0; step < 12; ++step)
 			{
 				const double k = 1.0 - step / 12.0;
 				SendRumble(uint16_t(0xFFFF * k), uint16_t(0xFFFF * k), 70);
-				at(kNoteAt[2] + 0.05 * (step + 1));
+				at(last + 0.05 * (step + 1));
 			}
 			SendRumble(0, 0, 0);
 		}
 
 		void PlayFeedback(const char* why)
 		{
+			const int style = std::clamp((int)g_cfg.toastStyle, 0, 5);
 			const bool sound = g_cfg.sound != 0, vibe = g_cfg.vibration != 0;
-			Log("[unlock] %s: chime %s, vibration %s (%s)", why, sound ? "on" : "off", vibe ? "on" : "off",
-				ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
+			const std::wstring file = sound ? DropInWav(style) : L"";
+			Log("[unlock] %s: %ls sound %s%s, vibration %s (%s)", why, CueFor(style).key, sound ? "on" : "off",
+				file.empty() ? "" : " (recording)", vibe ? "on" : "off", ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
 			if (sound)
-				PlaySoundW(reinterpret_cast<LPCWSTR>(ChimeWav().data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+			{
+				if (!file.empty())
+					PlaySoundW(file.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+				else
+					PlaySoundW(reinterpret_cast<LPCWSTR>(CueWav(style).data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+			}
 			if (vibe)
-				std::thread(VibrationPattern).detach();
+			{
+				std::vector<double> notes;
+				const Cue& c = CueFor(style);
+				for (const Voice& v : c.voices) if (v.amp >= 0.5) notes.push_back(v.at);
+				std::thread(VibrationPattern, notes).detach();
+			}
 		}
 
 		// ---- FOV (alice_fov.cpp) -------------------------------------------------------------------------------------
@@ -629,17 +715,17 @@ namespace AliceMod
 				  L"at any depth.", 0.1, 2.0, 0.05, L"%.2f s" },
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
-				  L"Shows every achievement and your progress (the same list as HOME, or L3 + D-pad up)." },
+				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
 				{ Kind::Choice, L"Popup style", &g_cfg.toastStyle,
-				  L"How the unlock popup looks. The chime and vibration play with every style.",
+				  L"How the unlock popup looks; each style plays its own sound. Vibration works with every style.",
 				  0, 5, 1, L"", { L"Alice", L"Xbox 360", L"Xbox One / Series X", L"PS3", L"PS4", L"PS5" } },
 				{ Kind::Choice, L"Popup position", &g_cfg.toastCorner,
 				  L"Where the unlock popup appears. Style default puts it where that console shows it.",
 				  0, 6, 1, L"", { L"Style default", L"Top left", L"Top centre", L"Top right", L"Bottom left", L"Bottom centre",
 				  L"Bottom right" } },
-				{ Kind::Toggle, L"Unlock sound", &g_cfg.sound, L"A chime when you earn an achievement." },
+				{ Kind::Toggle, L"Unlock sound", &g_cfg.sound, L"The chosen style's unlock sound. A recording placed in Achievements\\sounds (alice, x360, xone, ps3, ps4, ps5 .wav) plays instead of the built-in one." },
 				{ Kind::Toggle, L"Unlock vibration", &g_cfg.vibration,
-				  L"A short controller pulse, timed to the chime, when you earn an achievement." },
+				  L"A short controller pulse, timed to the unlock sound, with every popup style." },
 				{ Kind::Action, L"Test unlock popup", nullptr,
 				  L"Shows a sample popup in the chosen style and place, with the chime and vibration (whichever are on), "
 				  L"without unlocking anything." },
@@ -1206,7 +1292,7 @@ namespace AliceMod
 			g_xinputGet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputGetState", &XInputGetState_Own);
 			g_xinputSet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputSetState", &XInputSetState_Own);
 		}
-		std::thread([] { ChimeWav(); }).detach(); // synthesise the chime ahead of the first unlock
+		std::thread([] { for (int i = 0; i < 6; i++) CueWav(i); }).detach(); // synthesise the sounds ahead of the first unlock
 		if (g_cfg.probe != 0) Probe::Start();
 		BlackUntilFirstFrame();
 	}

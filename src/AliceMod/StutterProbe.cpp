@@ -38,7 +38,10 @@ namespace AliceMod::Probe
 			std::atomic<double> at{ 0.0 };
 			HANDLE h = nullptr;
 		};
-		Beat g_game, g_render;
+		Beat g_game, g_render, g_movie;
+		HANDLE g_mainH = nullptr; // the process main thread: the game thread before the engine loop runs
+		std::atomic<int> g_movieFrames{ 0 };
+		std::atomic<double> g_movieWorst{ 0.0 };
 		std::atomic<double> g_movieAt{ 0.0 };
 		std::atomic<bool> g_running{ false };
 		std::atomic<int> g_episodes{ 0 };
@@ -113,7 +116,7 @@ namespace AliceMod::Probe
 
 		// ---- Sampling ----------------------------------------------------------------------------------------------
 
-		constexpr int kFrames = 6;
+		constexpr int kFrames = 10;
 		struct Sample { uintptr_t eip = 0; uintptr_t ret[kFrames] = {}; int n = 0; };
 
 		bool Capture(HANDLE h, Sample& s)
@@ -257,10 +260,115 @@ namespace AliceMod::Probe
 			LogF("[stall]   cpu: %s", line.empty() ? "(nothing busy)" : line.c_str());
 		}
 
+		// ---- Loading-movie freezes ---------------------------------------------------------------------------------
+		// Works from the first movie frame on, before the engine loop runs (the startup Cheshire Cat movie), where the
+		// game/render heartbeats above do not exist yet. A gap over 150 ms between Bink frames starts sampling the
+		// movie thread and the main (or game) thread; it is logged when frames resume, and dropped when none come
+		// for 3 s (the movie ended rather than froze).
+		struct MovieEp
+		{
+			bool on = false;
+			double from = 0;
+			int samples = 0;
+			double nextSample = 0;
+			std::map<std::string, int> game, movie;
+			CpuMap cpu0;
+		} g_mep;
+
+		void MovieWatch(double now)
+		{
+			const double at = g_movie.at.load();
+			if (!at) return;
+			MovieEp& e = g_mep;
+			if (!e.on)
+			{
+				const double gap = now - at;
+				if (gap > 0.150 && gap < 0.5 && g_episodes.load() < kMaxEpisodes)
+				{
+					e = MovieEp{};
+					e.on = true;
+					e.from = at;
+					e.cpu0 = CpuSnapshot();
+				}
+				return;
+			}
+			if (at > e.from) // frames came back: it was a freeze
+			{
+				e.on = false;
+				g_episodes++;
+				LogF("[movie] frozen %.0f ms between Bink frames (game loop %s), %d samples", (at - e.from) * 1000,
+					g_game.at.load() ? "running" : "not started yet", e.samples);
+				Top(e.game, e.samples, "main  ", 5);
+				Top(e.movie, e.samples, "movie ", 4);
+				CpuMap cpu1 = CpuSnapshot();
+				std::vector<ThreadCpu> busy;
+				for (auto& [tid, v] : cpu1)
+				{
+					auto it = e.cpu0.find(tid);
+					const double ms = (v.second - (it != e.cpu0.end() ? it->second.second : 0)) / 10000.0;
+					if (ms >= 5.0) busy.push_back({ v.first, ms });
+				}
+				std::sort(busy.begin(), busy.end(), [](const ThreadCpu& a, const ThreadCpu& b) { return a.cpu > b.cpu; });
+				std::string line;
+				for (size_t i = 0; i < busy.size() && i < 8; i++)
+				{
+					char buf[200];
+					snprintf(buf, sizeof(buf), "%s%s %.0f ms", i ? ", " : "", busy[i].name.c_str(), busy[i].cpu);
+					line += buf;
+				}
+				LogF("[movie]   cpu: %s", line.empty() ? "(nothing busy)" : line.c_str());
+				return;
+			}
+			if (now - at > 3.0) { e.on = false; return; } // the movie ended
+			if (now < e.nextSample) return;
+			e.nextSample = now + 0.010;
+			Sample gs, ms;
+			HANDLE gh = g_game.h ? g_game.h : g_mainH;
+			const bool g = gh && gh != g_movie.h && Capture(gh, gs);
+			const bool m = Capture(g_movie.h, ms);
+			e.samples++;
+			if (g) e.game[Signature(gs)]++;
+			if (m) e.movie[Signature(ms)]++;
+		}
+
+		// The exe is SteamStub-encrypted on disk, so stall addresses can't be read from the file. Once per install,
+		// the decrypted code (as it is in memory) is written next to the log for offline disassembly.
+		void DumpExeCode()
+		{
+			wchar_t path[MAX_PATH];
+			HMODULE self = nullptr;
+			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCWSTR)&DumpExeCode, &self);
+			if (!GetModuleFileNameW(self, path, MAX_PATH)) return;
+			wchar_t* slash = wcsrchr(path, L'\\');
+			if (!slash) return;
+			wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"AliceMod-exe-memory.bin");
+			if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return;
+			const uintptr_t base = (uintptr_t)GetModuleHandleW(nullptr);
+			auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+			const DWORD size = nt->OptionalHeader.SizeOfImage;
+			HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (f == INVALID_HANDLE_VALUE) return;
+			// page by page: skip anything not readable
+			static uint8_t zero[4096];
+			for (DWORD off = 0; off < size; off += 4096)
+			{
+				MEMORY_BASIC_INFORMATION mbi{};
+				const bool ok = VirtualQuery((void*)(base + off), &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
+					!(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+				DWORD w = 0;
+				WriteFile(f, ok ? (void*)(base + off) : zero, 4096, &w, nullptr);
+			}
+			CloseHandle(f);
+			LogF("[stall] wrote the in-memory exe image (%u bytes, base %08X) to AliceMod-exe-memory.bin", (unsigned)size, (unsigned)base);
+		}
+
 		void Watchdog()
 		{
 			RefreshModules();
 			double nextRefresh = Now() + 5.0;
+			bool dumped = false;
+			const double dumpAt = Now() + 20.0;
 			bool inEp = false;
 			Episode ep;
 			double nextSample = 0, nextDip = Now() + 1.0;
@@ -268,6 +376,8 @@ namespace AliceMod::Probe
 			{
 				Sleep(5);
 				const double now = Now();
+				MovieWatch(now);
+				if (!dumped && now - dumpAt > 0) { dumped = true; DumpExeCode(); }
 				const double gameAt = g_game.at.load(), renderAt = g_render.at.load();
 				if (!gameAt || !renderAt) continue;
 				const bool gameStuck = now - gameAt > 0.050;
@@ -279,9 +389,12 @@ namespace AliceMod::Probe
 					nextDip = now + 1.0;
 					const int frames = g_frames.exchange(0), hitches = g_hitches.exchange(0);
 					const double worst = g_worst.exchange(0.0);
+					const int mf = g_movieFrames.exchange(0);
+					const double mw = g_movieWorst.exchange(0.0);
+					char movie[64] = "";
+					if (now - g_movieAt.load() < 1.0) snprintf(movie, sizeof(movie), ", movie on screen (%d Bink frames, worst gap %.0f ms)", mf, mw * 1000);
 					if (hitches > 0 && !inEp && g_dipLines.fetch_add(1) < kMaxDipLines)
-						LogF("[dip] %d frames, %d over 25 ms, worst %.0f ms%s", frames, hitches, worst * 1000,
-							now - g_movieAt.load() < 1.0 ? ", movie on screen" : "");
+						LogF("[dip] %d frames, %d over 25 ms, worst %.0f ms%s", frames, hitches, worst * 1000, movie);
 				}
 
 				if (!inEp)
@@ -334,6 +447,30 @@ namespace AliceMod::Probe
 	void Start()
 	{
 		if (g_running.exchange(true)) return;
+		{
+			// the main thread: the process's oldest thread
+			HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+			THREADENTRY32 te{ sizeof(te) };
+			uint64_t oldest = ~0ull;
+			DWORD mainTid = 0;
+			if (snap != INVALID_HANDLE_VALUE)
+			{
+				for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+				{
+					if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
+					HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+					FILETIME c, e, k, u;
+					if (h && GetThreadTimes(h, &c, &e, &k, &u))
+					{
+						const uint64_t t = (uint64_t)c.dwHighDateTime << 32 | c.dwLowDateTime;
+						if (t < oldest) { oldest = t; mainTid = te.th32ThreadID; }
+					}
+					if (h) CloseHandle(h);
+				}
+				CloseHandle(snap);
+			}
+			if (mainTid) g_mainH = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, mainTid);
+		}
 		LogF("[stall] stutter probe on: logs game frames over 50 ms, render gaps over 100 ms, and [dip] seconds with frames over 25 ms");
 		std::thread(Watchdog).detach();
 	}
@@ -357,5 +494,17 @@ namespace AliceMod::Probe
 			if (dt > g_worst.load()) g_worst = dt;
 		}
 	}
-	void MovieFrame() { g_movieAt = Now(); }
+	void MovieFrame()
+	{
+		const double prev = g_movie.at.load();
+		g_movieAt = Now();
+		if (!g_running.load()) return;
+		BeatNow(g_movie);
+		if (prev > 0)
+		{
+			const double dt = g_movie.at.load() - prev;
+			if (dt < 3.0 && dt > g_movieWorst.load()) g_movieWorst = dt;
+		}
+		g_movieFrames++;
+	}
 }

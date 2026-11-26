@@ -1606,7 +1606,11 @@ namespace AchievementOverlay
         const float hairline = floorf(s + 0.5f);
 
         // Controller: A toggles secrets
-        static bool s_aPrev = false;
+        static bool s_aPrev = true; // true: the A that opened the list (from PC Settings) does not count
+        static unsigned long long s_lastListFrame = 0;
+        const unsigned long long listNow = GetTickCount64();
+        if (listNow - s_lastListFrame > 250) s_aPrev = true; // the list was just opened
+        s_lastListFrame = listNow;
         bool aNow = g_padConnected && (g_padState.Gamepad.wButtons & XINPUT_GAMEPAD_A);
         if (aNow && !s_aPrev) g_showSecrets = !g_showSecrets;
         s_aPrev = aNow;
@@ -1825,7 +1829,7 @@ namespace AchievementOverlay
         {
             { L"Space / A", g_showSecrets ? L"Hide secret achievements" : L"Show secret achievements" },
             { L"Wheel / Stick", L"Scroll" },
-            { L"Home / L3 + D-Pad Up", L"Close" },
+            { L"B / Esc", L"Close" },
         };
 
         float helpScale = smallScale;
@@ -1918,15 +1922,142 @@ namespace AchievementOverlay
         if (t.tex) DrawTex(d, t, cx - r, cy - r, r * 2, r * 2, c);
     }
 
-    // A small cup: bowl, handles, stem and foot
-    inline void Trophy(DrawCtx& d, float x, float y, float sz, const FLinearColor& c)
+    // PS3 grades (from the PSN trophy list, in Achievements/txt order): 0 bronze, 1 silver, 2 gold, 3 platinum
+    inline constexpr uint8_t kGrade[45] = {
+        3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1,
+        0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0, 0, 1 };
+    inline int GradeOf(int id) { return (id >= 0 && id < 45) ? kGrade[id] : 0; }
+    inline const wchar_t* GradeName(int g) { return g == 3 ? L"Platinum" : g == 2 ? L"Gold" : g == 1 ? L"Silver" : L"Bronze"; }
+
+    // Gamerscore per achievement: optional Achievements/txt/gamerscore.txt, one number per line in list order
+    inline std::vector<int> g_gamerscore;
+    inline bool g_gamerscoreLoaded = false;
+    inline int GamerscoreOf(int id)
     {
-        RoundRect(d, x + sz * 0.22f, y, sz * 0.56f, sz * 0.52f, sz * 0.26f, c);
-        FillRect(d, x + sz * 0.22f, y, sz * 0.56f, sz * 0.2f, c);
-        Disc(d, x + sz * 0.17f, y + sz * 0.17f, sz * 0.12f, c);
-        Disc(d, x + sz * 0.83f, y + sz * 0.17f, sz * 0.12f, c);
-        FillRect(d, x + sz * 0.44f, y + sz * 0.5f, sz * 0.12f, sz * 0.24f, c);
-        RoundRect(d, x + sz * 0.26f, y + sz * 0.74f, sz * 0.48f, sz * 0.16f, sz * 0.05f, c);
+        if (!g_gamerscoreLoaded)
+        {
+            g_gamerscoreLoaded = true;
+            wchar_t path[MAX_PATH];
+            HMODULE self = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&GradeOf, &self);
+            if (GetModuleFileNameW(self, path, MAX_PATH))
+            {
+                if (wchar_t* sl = wcsrchr(path, L'\\')) wcscpy_s(sl + 1, MAX_PATH - (sl + 1 - path), L"Achievements\\txt\\gamerscore.txt");
+                if (FILE* f = _wfopen(path, L"r"))
+                {
+                    int v;
+                    while (fscanf(f, "%d", &v) == 1) g_gamerscore.push_back(v);
+                    fclose(f);
+                }
+            }
+        }
+        return (id >= 0 && id < (int)g_gamerscore.size()) ? g_gamerscore[id] : 0;
+    }
+
+    inline FLinearColor Mix(const FLinearColor& a, const FLinearColor& b, float k)
+    {
+        return { a.R + (b.R - a.R) * k, a.G + (b.G - a.G) * k, a.B + (b.B - a.B) * k, a.A + (b.A - a.A) * k };
+    }
+
+    // Top-to-bottom gradient in strips
+    inline void VGrad(DrawCtx& d, float x, float y, float w, float h, const FLinearColor& top, const FLinearColor& bot, int steps = 12)
+    {
+        float y0 = y;
+        for (int i = 0; i < steps; i++)
+        {
+            const float y1 = floorf(y + h * (i + 1) / steps);
+            if (y1 > y0) FillRect(d, x, y0, w, y1 - y0, Mix(top, bot, (i + 0.5f) / steps));
+            y0 = y1;
+        }
+    }
+
+    // A pill / rounded box with a vertical gradient: rounded ends in the end colours, gradient body between
+    inline void GradRoundRect(DrawCtx& d, float x, float y, float w, float h, float r, const FLinearColor& top, const FLinearColor& bot)
+    {
+        r = floorf(std::min(r, std::min(w, h) * 0.5f));
+        const int steps = 10;
+        float y0 = y;
+        for (int i = 0; i < steps; i++)
+        {
+            const float y1 = floorf(y + h * (i + 1) / steps);
+            const FLinearColor c = Mix(top, bot, (i + 0.5f) / steps);
+            // inset by the corner circle at this height
+            const float mid = (y0 + y1) * 0.5f;
+            float inset = 0.0f;
+            if (mid < y + r) { const float dy = y + r - mid; inset = r - sqrtf(std::max(0.0f, r * r - dy * dy)); }
+            else if (mid > y + h - r) { const float dy = mid - (y + h - r); inset = r - sqrtf(std::max(0.0f, r * r - dy * dy)); }
+            if (y1 > y0) FillRect(d, x + inset, y0, w - 2 * inset, y1 - y0, c);
+            y0 = y1;
+        }
+    }
+
+    // A trophy cup in a PlayStation grade colour: lit left side, shaded right, rim, handles, stem and a two-step base
+    inline void GradeCup(DrawCtx& d, float x, float y, float sz, int grade, float alpha)
+    {
+        static const uint8_t lit[4][3] = { { 222, 146, 92 }, { 232, 235, 240 }, { 252, 214, 96 }, { 214, 230, 252 } };
+        static const uint8_t dark[4][3] = { { 132, 72, 36 }, { 128, 134, 146 }, { 170, 118, 22 }, { 104, 128, 172 } };
+        grade = std::clamp(grade, 0, 3);
+        const FLinearColor L = Srgb(lit[grade][0], lit[grade][1], lit[grade][2], alpha);
+        const FLinearColor D = Srgb(dark[grade][0], dark[grade][1], dark[grade][2], alpha);
+        const FLinearColor M = Mix(L, D, 0.45f);
+        const float u = sz / 16.0f;
+        // handles: rings left and right of the bowl
+        Disc(d, x + 3.0f * u, y + 4.5f * u, 2.8f * u, D);
+        Disc(d, x + 13.0f * u, y + 4.5f * u, 2.8f * u, D);
+        // bowl
+        RoundRect(d, x + 3.0f * u, y + 1.0f * u, 10.0f * u, 9.0f * u, 4.5f * u, M);
+        FillRect(d, x + 3.0f * u, y + 1.0f * u, 10.0f * u, 4.0f * u, M);
+        FillRect(d, x + 3.0f * u, y + 1.0f * u, 4.0f * u, 6.5f * u, L);           // lit side
+        FillRect(d, x + 10.5f * u, y + 1.0f * u, 2.5f * u, 6.0f * u, D);          // shaded side
+        FillRect(d, x + 2.5f * u, y + 0.2f * u, 11.0f * u, 1.4f * u, L);          // rim
+        FillRect(d, x + 4.2f * u, y + 2.2f * u, 1.0f * u, 4.0f * u, Srgb(255, 255, 255, 0.55f * alpha)); // glint
+        // stem, collar and base
+        FillRect(d, x + 7.0f * u, y + 9.6f * u, 2.0f * u, 2.4f * u, D);
+        FillRect(d, x + 5.5f * u, y + 11.8f * u, 5.0f * u, 1.3f * u, M);
+        RoundRect(d, x + 4.0f * u, y + 13.0f * u, 8.0f * u, 2.6f * u, 0.8f * u, L);
+        FillRect(d, x + 8.0f * u, y + 13.0f * u, 4.0f * u, 2.6f * u, D);
+    }
+
+    // The Xbox 360 notification jewel: a silver bezel around a glossy green orb with a raised X
+    inline void Jewel360(DrawCtx& d, float cx, float cy, float r, float alpha)
+    {
+        Disc(d, cx, cy + 1.0f, r, Srgb(20, 20, 20, 0.8f * alpha));                     // drop
+        Disc(d, cx, cy, r, Srgb(200, 204, 208, alpha));                                // bezel
+        Disc(d, cx - r * 0.06f, cy - r * 0.08f, r * 0.94f, Srgb(240, 242, 244, alpha)); // bezel highlight
+        Disc(d, cx, cy, r * 0.82f, Srgb(60, 66, 70, alpha));                           // inner rim
+        Disc(d, cx, cy, r * 0.76f, Srgb(22, 110, 20, alpha));                          // orb, deep green
+        Disc(d, cx - r * 0.06f, cy - r * 0.08f, r * 0.62f, Srgb(58, 168, 40, alpha));  // orb body
+        Disc(d, cx - r * 0.14f, cy - r * 0.18f, r * 0.40f, Srgb(126, 214, 72, alpha)); // glow
+        // the X: two strokes of overlapping dots, silver with a dark edge
+        const float a = r * 0.40f, dot = std::max(1.0f, r * 0.11f);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            const FLinearColor c = pass ? Srgb(236, 240, 236, alpha) : Srgb(18, 70, 14, 0.8f * alpha);
+            const float dd = pass ? dot : dot * 1.45f;
+            for (int i = 0; i <= 12; i++)
+            {
+                const float k = -1.0f + 2.0f * i / 12.0f;
+                const float w = dd * (1.0f - 0.35f * fabsf(k)); // strokes taper to the ends
+                Disc(d, cx + k * a, cy + k * a, w, c);
+                Disc(d, cx + k * a, cy - k * a, w, c);
+            }
+        }
+        // glass gloss over the top half
+        Disc(d, cx - r * 0.12f, cy - r * 0.34f, r * 0.34f, Srgb(255, 255, 255, 0.22f * alpha));
+    }
+
+    // The Xbox One / Series achievement glyph: a plain white cup (outline-weight shapes)
+    inline void XboxTrophy(DrawCtx& d, float x, float y, float sz, const FLinearColor& c, const FLinearColor& bg)
+    {
+        const float u = sz / 16.0f;
+        Disc(d, x + 3.2f * u, y + 5.0f * u, 2.6f * u, c);
+        Disc(d, x + 3.2f * u, y + 5.0f * u, 1.3f * u, bg);
+        Disc(d, x + 12.8f * u, y + 5.0f * u, 2.6f * u, c);
+        Disc(d, x + 12.8f * u, y + 5.0f * u, 1.3f * u, bg);
+        RoundRect(d, x + 4.0f * u, y + 1.5f * u, 8.0f * u, 8.5f * u, 4.0f * u, c);
+        FillRect(d, x + 4.0f * u, y + 1.5f * u, 8.0f * u, 4.0f * u, c);
+        FillRect(d, x + 7.2f * u, y + 9.5f * u, 1.6f * u, 3.0f * u, c);
+        FillRect(d, x + 4.8f * u, y + 12.5f * u, 6.4f * u, 1.8f * u, c);
     }
 
     // One line that fits maxW: shrinks the text to 80 % first, then cuts it with "..."
@@ -1944,6 +2075,14 @@ namespace AchievementOverlay
 
     inline float PxScale(DrawCtx& d, float px) { return px * d.s / d.fontUnitHeight; }
 
+    // The Xbox name line: "30G - Name" when gamerscore.txt has the value, the name alone otherwise
+    inline std::wstring XboxLine(int id, const std::wstring& name)
+    {
+        const int gs = GamerscoreOf(id);
+        if (gs <= 0) return name;
+        return std::to_wstring(gs) + L"G - " + name;
+    }
+
     inline void ToastSize(DrawCtx& d, int style, const std::wstring& name, float& w, float& h)
     {
         const float s = d.s;
@@ -1951,15 +2090,21 @@ namespace AchievementOverlay
         {
             case 1: // Xbox 360: a pill as long as its text
             {
-                const float tw = std::max(TextWidth(d, name.c_str(), PxScale(d, 18)), TextWidth(d, L"Achievement unlocked", PxScale(d, 15)));
-                h = floorf(64 * s);
-                w = floorf(std::clamp(tw + 64 * s + 40 * s, 300 * s, 560 * s));
+                const float tw = std::max(TextWidth(d, name.c_str(), PxScale(d, 19)), TextWidth(d, L"Achievement unlocked", PxScale(d, 16)));
+                h = floorf(66 * s);
+                w = floorf(std::clamp(h + 14 * s + tw + 34 * s, 320 * s, 600 * s));
                 break;
             }
-            case 2: w = floorf(400 * s); h = floorf(76 * s); break;
-            case 3: w = floorf(340 * s); h = floorf(58 * s); break;
-            case 4: w = floorf(390 * s); h = floorf(70 * s); break;
-            default: w = floorf(420 * s); h = floorf(84 * s); break; // PS5
+            case 2: // Xbox One / Series: a pill grown from the circle
+            {
+                const float tw = std::max(TextWidth(d, name.c_str(), PxScale(d, 19)), TextWidth(d, L"Achievement unlocked", PxScale(d, 15)));
+                h = floorf(72 * s);
+                w = floorf(std::clamp(h + 12 * s + tw + 36 * s, 340 * s, 620 * s));
+                break;
+            }
+            case 3: w = floorf(330 * s); h = floorf(62 * s); break; // PS3
+            case 4: w = floorf(400 * s); h = floorf(74 * s); break; // PS4
+            default: w = floorf(400 * s); h = floorf(80 * s); break; // PS5
         }
     }
 
@@ -1971,91 +2116,121 @@ namespace AchievementOverlay
             FillRect(d, x, y, size, size, Srgb(70, 70, 70, alpha));
     }
 
+    inline float EaseOut(float k) { k = std::clamp(k, 0.0f, 1.0f); return 1.0f - (1.0f - k) * (1.0f - k); }
+
     inline void DrawStyledToast(DrawCtx& d, int style, float x, float y, float w, float h, float alpha, float t, int id,
                                 const std::wstring& name, const std::wstring& desc)
     {
         const float s = d.s;
-        DrawSoftBox(d, x + 3 * s, y + 6 * s, w - 6 * s, h - 6 * s, 12 * s, WithAlpha(kBlack, 0.45f * alpha));
+        const int grade = GradeOf(id);
 
         switch (style)
         {
-            case 1: // Xbox 360: a ring pops in, then the dark pill grows out of it
+            case 1: // Xbox 360 (NXE): the jewel pops in, a dark glassy pill slides out of it to the right
             {
                 const float r = h * 0.5f;
-                float grow = std::clamp((t - 220.0f) / 320.0f, 0.0f, 1.0f);
-                grow = 1.0f - (1.0f - grow) * (1.0f - grow);
+                const float grow = EaseOut((t - 200.0f) / 300.0f);
                 const float pw = floorf(h + (w - h) * grow);
-                RoundRect(d, x, y, pw, h, r, Srgb(38, 38, 38, 0.94f * alpha));
-                float pop = std::clamp(t / 220.0f, 0.0f, 1.0f);
-                pop = 1.0f + 0.12f * sinf(pop * 3.14159f);
-                Disc(d, x + r, y + r, (r - 5 * s) * pop, Srgb(235, 235, 235, alpha));
-                Disc(d, x + r, y + r, (r - 9 * s) * pop, Srgb(30, 30, 30, alpha));
-                const float is = floorf((r - 12 * s) * 1.3f);
-                ToastIcon(d, id, x + r - is * 0.5f, y + r - is * 0.5f, is, alpha);
-                const float ta = alpha * std::clamp((t - 420.0f) / 200.0f, 0.0f, 1.0f);
+                DrawSoftBox(d, x + 2 * s, y + 5 * s, pw - 4 * s, h - 4 * s, 12 * s, WithAlpha(kBlack, 0.5f * alpha));
+                GradRoundRect(d, x, y, pw, h, r, Srgb(132, 134, 136, 0.95f * alpha), Srgb(70, 72, 74, 0.95f * alpha)); // rim
+                GradRoundRect(d, x + 2 * s, y + 2 * s, pw - 4 * s, h - 4 * s, r - 2 * s, Srgb(78, 80, 82, 0.95f * alpha), Srgb(22, 22, 24, 0.95f * alpha));
+                FillRect(d, x + r, y + 3 * s, std::max(0.0f, pw - 2 * r), floorf(h * 0.42f), Srgb(255, 255, 255, 0.06f * alpha)); // gloss band
+                float pop = std::clamp(t / 200.0f, 0.0f, 1.0f);
+                pop = pop < 1.0f ? 0.6f + 0.55f * sinf(pop * 2.0f) : 1.0f;
+                Jewel360(d, x + r, y + r, (r - 4 * s) * std::min(pop, 1.08f), alpha);
+                const float ta = alpha * std::clamp((t - 420.0f) / 180.0f, 0.0f, 1.0f);
                 if (ta > 0.0f)
                 {
-                    float ns = PxScale(d, 18);
-                    const std::wstring line = FitLine(d, name, w - h - 30 * s, ns);
-                    DrawTextLine(d, L"Achievement unlocked", x + h + 8 * s, y + 12 * s, PxScale(d, 15), Faded(FColor(200, 200, 200), ta));
-                    DrawTextLine(d, line.c_str(), x + h + 8 * s, y + 32 * s, ns, Faded(FColor(255, 255, 255), ta));
+                    const float tx = x + h + 6 * s;
+                    float ns = PxScale(d, 19);
+                    const std::wstring line = FitLine(d, XboxLine(id, name), x + w - r * 0.6f - tx, ns);
+                    DrawTextLine(d, L"Achievement unlocked", tx, y + 11 * s, PxScale(d, 16), Faded(FColor(214, 214, 214), ta));
+                    DrawTextLine(d, line.c_str(), tx, y + 34 * s, ns, Faded(FColor(255, 255, 255), ta));
                 }
                 break;
             }
-            case 2: // Xbox One / Series X: a dark card, the icon on a green disc
+            case 2: // Xbox One / Series X|S: a green circle with the cup pops, then opens into a dark pill
             {
-                RoundRect(d, x, y, w, h, 6 * s, Srgb(28, 28, 28, 0.96f * alpha));
-                const float r = 28 * s, cx = x + 14 * s + r, cy = y + h * 0.5f;
+                const float r = h * 0.5f;
+                const float grow = EaseOut((t - 450.0f) / 350.0f);
+                const float pw = floorf(h + (w - h) * grow);
+                const FLinearColor bg = Srgb(34, 34, 34, 0.97f * alpha);
+                const FLinearColor green = Srgb(16, 124, 16, alpha);
+                if (grow > 0.0f)
+                {
+                    DrawSoftBox(d, x + 2 * s, y + 5 * s, pw - 4 * s, h - 4 * s, 12 * s, WithAlpha(kBlack, 0.45f * alpha));
+                    RoundRect(d, x, y, pw, h, r, bg);
+                }
                 float pop = std::clamp(t / 260.0f, 0.0f, 1.0f);
-                Disc(d, cx, cy, r * (0.6f + 0.4f * pop), Srgb(16, 124, 16, alpha));
-                const float is = floorf(30 * s);
-                ToastIcon(d, id, cx - is * 0.5f, cy - is * 0.5f, is, alpha);
-                const float tx = cx + r + 16 * s;
-                float ns = PxScale(d, 19);
-                const std::wstring line = FitLine(d, name, x + w - 16 * s - tx, ns);
-                DrawTextLine(d, L"Achievement unlocked", tx, y + 14 * s, PxScale(d, 15), Faded(FColor(190, 190, 190), alpha));
-                DrawTextLine(d, line.c_str(), tx, y + 36 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                pop = pop < 1.0f ? sinf(pop * 1.9f) * 1.06f : 1.0f;
+                const float cr = (r - (grow > 0.0f ? 6 * s : 0.0f)) * std::min(pop, 1.06f);
+                Disc(d, x + r, y + r, cr, green);
+                const float gs = cr * 1.05f;
+                if (gs > 2.0f) XboxTrophy(d, x + r - gs * 0.5f, y + r - gs * 0.5f, gs, Srgb(255, 255, 255, alpha), green);
+                const float ta = alpha * std::clamp((t - 700.0f) / 200.0f, 0.0f, 1.0f);
+                if (ta > 0.0f)
+                {
+                    const float tx = x + h + 4 * s;
+                    float ns = PxScale(d, 19);
+                    const std::wstring line = FitLine(d, XboxLine(id, name), x + w - r * 0.6f - tx, ns);
+                    DrawTextLine(d, L"Achievement unlocked", tx, y + 13 * s, PxScale(d, 15), Faded(FColor(200, 200, 200), ta));
+                    DrawTextLine(d, line.c_str(), tx, y + 36 * s, ns, Faded(FColor(255, 255, 255), ta));
+                }
                 break;
             }
-            case 3: // PS3: a small see-through box with a thin border
+            case 3: // PS3 (XMB): a small dark see-through box, the trophy art, the grade cup by the name
             {
-                RoundRect(d, x, y, w, h, 5 * s, Srgb(200, 200, 200, 0.35f * alpha));
-                RoundRect(d, x + 1, y + 1, w - 2, h - 2, 4 * s, Srgb(10, 10, 12, 0.82f * alpha));
-                const float is = floorf(44 * s);
+                DrawSoftBox(d, x + 2 * s, y + 4 * s, w - 4 * s, h - 4 * s, 8 * s, WithAlpha(kBlack, 0.35f * alpha));
+                RoundRect(d, x, y, w, h, 6 * s, Srgb(150, 150, 150, 0.45f * alpha));
+                VGrad(d, x + 1, y + 1, w - 2, h - 2, Srgb(40, 40, 44, 0.85f * alpha), Srgb(6, 6, 8, 0.85f * alpha));
+                const float is = floorf(48 * s);
                 ToastIcon(d, id, x + 7 * s, y + (h - is) * 0.5f, is, alpha);
                 const float tx = x + 7 * s + is + 10 * s;
-                Trophy(d, tx, y + 9 * s, 14 * s, Srgb(215, 215, 215, alpha));
-                DrawTextLine(d, L"You have earned a trophy.", tx + 19 * s, y + 7 * s, PxScale(d, 14), Faded(FColor(235, 235, 235), alpha));
+                DrawTextLine(d, L"You have earned a trophy.", tx, y + 9 * s, PxScale(d, 14), Faded(FColor(230, 230, 230), alpha));
+                GradeCup(d, tx, y + 33 * s, 17 * s, grade, alpha);
                 float ns = PxScale(d, 15);
-                const std::wstring line = FitLine(d, name, x + w - 10 * s - tx, ns);
-                DrawTextLine(d, line.c_str(), tx, y + 30 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                const std::wstring line = FitLine(d, name, x + w - 10 * s - tx - 22 * s, ns);
+                DrawTextLine(d, line.c_str(), tx + 22 * s, y + 33 * s, ns, Faded(FColor(255, 255, 255), alpha));
                 break;
             }
-            case 4: // PS4: a flat slate bar
+            case 4: // PS4: a square-cornered charcoal box, trophy art, grade cup + name, then the line under it
             {
-                FillRect(d, x, y, w, h, Srgb(30, 34, 42, 0.95f * alpha));
-                FillRect(d, x, y + h - 2 * s, w, 2 * s, Srgb(70, 110, 190, alpha));
-                const float is = floorf(54 * s);
-                ToastIcon(d, id, x + 8 * s, y + (h - is) * 0.5f - 1 * s, is, alpha);
+                DrawSoftBox(d, x + 2 * s, y + 4 * s, w - 4 * s, h - 4 * s, 8 * s, WithAlpha(kBlack, 0.45f * alpha));
+                VGrad(d, x, y, w, h, Srgb(48, 50, 56, 0.96f * alpha), Srgb(26, 27, 31, 0.96f * alpha));
+                FillRect(d, x, y, w, floorf(1 * s + 0.5f), Srgb(110, 112, 120, 0.8f * alpha));
+                const float is = floorf(58 * s);
+                ToastIcon(d, id, x + 8 * s, y + (h - is) * 0.5f, is, alpha);
                 const float tx = x + 8 * s + is + 14 * s;
-                DrawTextLine(d, L"You've earned a trophy.", tx, y + 12 * s, PxScale(d, 15), Faded(FColor(185, 190, 200), alpha));
-                Trophy(d, tx, y + 38 * s, 16 * s, Srgb(220, 220, 225, alpha));
-                float ns = PxScale(d, 17);
-                const std::wstring line = FitLine(d, name, x + w - 12 * s - tx - 22 * s, ns);
-                DrawTextLine(d, line.c_str(), tx + 22 * s, y + 35 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                GradeCup(d, tx, y + 13 * s, 19 * s, grade, alpha);
+                float ns = PxScale(d, 18);
+                const std::wstring line = FitLine(d, name, x + w - 12 * s - tx - 26 * s, ns);
+                DrawTextLine(d, line.c_str(), tx + 26 * s, y + 12 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                DrawTextLine(d, L"You've earned a trophy.", tx, y + 42 * s, PxScale(d, 15), Faded(FColor(176, 180, 190), alpha));
                 break;
             }
-            default: // PS5: a rounded dark card, name first, "Trophy earned" under it
+            default: // PS5: a rounded slate card, rounded trophy art, the name, then the grade cup and grade
             {
-                RoundRect(d, x, y, w, h, 14 * s, Srgb(36, 36, 40, 0.97f * alpha));
-                const float is = floorf(60 * s);
-                ToastIcon(d, id, x + 12 * s, y + (h - is) * 0.5f, is, alpha);
-                const float tx = x + 12 * s + is + 16 * s;
-                float ns = PxScale(d, 19);
+                DrawSoftBox(d, x + 3 * s, y + 6 * s, w - 6 * s, h - 6 * s, 14 * s, WithAlpha(kBlack, 0.5f * alpha));
+                RoundRect(d, x, y, w, h, 16 * s, Srgb(44, 45, 50, 0.97f * alpha));
+                const float is = floorf(56 * s);
+                const float ix = x + 12 * s, iy = y + (h - is) * 0.5f;
+                ToastIcon(d, id, ix, iy, is, alpha);
+                // round the art's corners with the card colour
+                const FLinearColor card = Srgb(44, 45, 50, alpha);
+                const float cr = 8 * s;
+                const Texture& dt = Shapes::Get(Shapes::Disc);
+                if (dt.tex)
+                {
+                    FillRect(d, ix, iy, cr * 0.5f, cr * 0.5f, card); FillRect(d, ix + is - cr * 0.5f, iy, cr * 0.5f, cr * 0.5f, card);
+                    FillRect(d, ix, iy + is - cr * 0.5f, cr * 0.5f, cr * 0.5f, card); FillRect(d, ix + is - cr * 0.5f, iy + is - cr * 0.5f, cr * 0.5f, cr * 0.5f, card);
+                }
+                const float tx = ix + is + 16 * s;
+                float ns = PxScale(d, 18);
                 const std::wstring line = FitLine(d, name, x + w - 16 * s - tx, ns);
-                DrawTextLine(d, line.c_str(), tx, y + 18 * s, ns, Faded(FColor(255, 255, 255), alpha));
-                Trophy(d, tx, y + 48 * s, 15 * s, Srgb(200, 200, 205, alpha));
-                DrawTextLine(d, L"Trophy earned", tx + 21 * s, y + 46 * s, PxScale(d, 15), Faded(FColor(175, 175, 182), alpha));
+                DrawTextLine(d, line.c_str(), tx, y + 16 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                GradeCup(d, tx, y + 45 * s, 17 * s, grade, alpha);
+                const std::wstring g = std::wstring(GradeName(grade)) + L" trophy earned";
+                DrawTextLine(d, g.c_str(), tx + 22 * s, y + 45 * s, PxScale(d, 14), Faded(FColor(190, 190, 198), alpha));
                 break;
             }
         }
@@ -2233,7 +2408,8 @@ namespace AchievementOverlay
                     return TRUE;
 
                 case WM_KEYDOWN:
-                    if (wParam == VK_SPACE) { g_showSecrets = !g_showSecrets; }
+                    if (wParam == VK_ESCAPE) { g_visible = false; }
+                    else if (wParam == VK_SPACE) { g_showSecrets = !g_showSecrets; }
                     else if (wParam == VK_UP) { g_pendingWheelScroll -= 1.0f; }
                     else if (wParam == VK_DOWN) { g_pendingWheelScroll += 1.0f; }
                     else if (wParam == VK_PRIOR) { g_pendingWheelScroll -= 8.0f; }
@@ -2290,15 +2466,30 @@ namespace AchievementOverlay
     }
 
     // Public API
+    // AliceMod: B closes the list. The pad stays hidden from the game until every button is let go, so the closing
+    // press does not reach the game (no dodge, no hold-B fast-forward).
+    inline bool g_swallowPad = false;
+
     inline void FeedControllerState(const XINPUT_STATE& state, bool connected)
     {
         g_padState = state;
         g_padConnected = connected;
+
+        static WORD s_prev = 0;
+        const WORD buttons = connected ? state.Gamepad.wButtons : 0;
+        const WORD pressed = buttons & ~s_prev;
+        s_prev = buttons;
+        if (g_visible && IsRendering() && (pressed & XINPUT_GAMEPAD_B))
+        {
+            g_visible = false;
+            g_swallowPad = true;
+        }
+        if (g_swallowPad && buttons == 0) g_swallowPad = false;
     }
 
     inline bool WantCaptureController()
     {
-        return kBlockGameInputWhileVisible && g_visible && IsRendering();
+        return (kBlockGameInputWhileVisible && g_visible && IsRendering()) || g_swallowPad;
     }
 
     // Called from the GameViewportClient.PostRender hook, after the HUD and the Scaleform movies
