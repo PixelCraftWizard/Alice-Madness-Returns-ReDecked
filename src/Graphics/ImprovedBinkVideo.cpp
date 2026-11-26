@@ -1768,6 +1768,7 @@ static void __fastcall BinkDraw_Hook(void* RHI, int, UINT PrimitiveType, UINT Nu
 // Draw_Bink_textures(FBinkTextureSet*, ...), the texture set's alpha plane (Atexture at +0xF8) picks the shader with alpha
 static void OnDrawBinkTextures(safetyhook::Context& ctx)
 {
+	AliceMod::Probe::MovieFrame();
 	const uintptr_t TextureSet = *reinterpret_cast<uintptr_t*>(ctx.esp + 0x4);
 	bAlphaPlane = *reinterpret_cast<void**>(TextureSet + 0xF8) != nullptr;
 }

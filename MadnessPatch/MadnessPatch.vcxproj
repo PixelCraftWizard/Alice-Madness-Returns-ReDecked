@@ -170,6 +170,7 @@
     <ClCompile Include="..\src\MainLoop\MenuMouseCursor.cpp" />
     <ClCompile Include="..\src\dllmain.cpp" />
     <ClCompile Include="..\src\AliceMod\AliceMod.cpp" />
+    <ClCompile Include="..\src\AliceMod\StutterProbe.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="MadnessPatch.ini">

@@ -32,4 +32,18 @@ namespace AliceMod
 	void OnIntrosDone();
 	void OnSkipCheck();
 	bool TakeIntroSkip();
+
+	// Engine main loop (game thread), once per frame: hold-B fast-forward.
+	void Tick();
+	// A line in AliceMod.log.
+	void LogF(const char* fmt, ...);
+
+	// Stutter probe (StutterProbe.cpp): heartbeats; a watchdog logs what the threads do while one stalls.
+	namespace Probe
+	{
+		void Start();
+		void GameFrame();   // engine tick
+		void RenderFrame(); // after Present
+		void MovieFrame();  // a Bink frame drawn
+	}
 }

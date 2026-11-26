@@ -33,6 +33,9 @@ namespace AliceMod
 			double sound = 1.0;        // unlock chime
 			double vibration = 1.0;    // unlock vibration
 			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
+			double ff = 1.0;           // hold B for 2 s to run the game faster
+			double ffSpeed = 8.0;      // x, 2..8
+			double probe = 1.0;        // stutter probe (StutterProbe.cpp), read at start
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -44,6 +47,9 @@ namespace AliceMod
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
 			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
 			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
+			{ "HoldBFastForward", &g_cfg.ff, 0, 1 },
+			{ "FastForwardSpeed", &g_cfg.ffSpeed, 2, 8 },
+			{ "LogStutters", &g_cfg.probe, 0, 1 },
 		};
 
 		void LoadSettings()
@@ -70,6 +76,23 @@ namespace AliceMod
 		FILE* g_log = nullptr;
 		std::mutex g_logMutex;
 
+		void Log(const char* fmt, ...);
+		double Now();
+	}
+
+	void LogF(const char* fmt, ...)
+	{
+		if (!g_log) return;
+		char buf[2048];
+		va_list ap;
+		va_start(ap, fmt);
+		vsnprintf(buf, sizeof(buf), fmt, ap);
+		va_end(ap);
+		Log("%s", buf);
+	}
+
+	namespace
+	{
 		void Log(const char* fmt, ...)
 		{
 			if (!g_log) return;
@@ -94,6 +117,43 @@ namespace AliceMod
 		std::atomic<double> g_lastPostRender{ 0.0 };
 		// PostRender stops during movies and loading screens.
 		bool MoviePlaying() { return Now() - g_lastPostRender.load() > 0.25; }
+
+		// ---- Hold B to fast-forward (the port's alice_hold_b_fast_forward) -------------------------------------------
+		// Scales WorldInfo->TimeDilation, the engine's own game clock: MadnessPatch's high-FPS fixes divide it back out,
+		// and the game's own slow motion is kept (ours multiplies it and gives it back on release).
+
+		constexpr double kFFHold = 2.0;          // s B is held before the game speeds up
+		std::atomic<double> g_bDownSince{ 0.0 }; // 0 = B up
+		std::atomic<double> g_padSeenAt{ 0.0 };
+		std::atomic<bool> g_ffOn{ false };
+		AWorldInfo* g_ffWorld = nullptr;
+		float g_ffBase = 1.0f, g_ffWritten = 0.0f;
+
+		void NoteB(WORD buttons, double now)
+		{
+			g_padSeenAt = now;
+			if (!(buttons & XINPUT_GAMEPAD_B)) g_bDownSince = 0.0;
+			else if (g_bDownSince.load() == 0.0) g_bDownSince = now;
+		}
+
+		// The front end: the AliceEntry map (title screen and main menus) or a controller in its main menu.
+		AWorldInfo* g_feWorld = nullptr;
+		bool g_feIsEntry = false;
+		bool InFrontEnd(AWorldInfo* wi, APlayerController* pc)
+		{
+			if (pc && ((AAlicePlayerController*)pc)->bInMainMenu) return true;
+			if (!wi) return false;
+			if (wi != g_feWorld)
+			{
+				g_feWorld = wi;
+				UObject* o = (UObject*)wi;
+				while (o->Outer) o = o->Outer;
+				const std::string map = o->GetName();
+				g_feIsEntry = map.rfind("AliceEntry", 0) == 0;
+				LogF("[alice] map %s%s", map.c_str(), g_feIsEntry ? " (front end: the game's own FOV)" : "");
+			}
+			return g_feIsEntry;
+		}
 
 		// ---- Rumble -------------------------------------------------------------------------------------------------
 
@@ -492,10 +552,20 @@ namespace AliceMod
 				  L"A short controller pulse, timed to the chime, when you earn an achievement." },
 				{ Kind::Action, L"Test unlock feedback", nullptr,
 				  L"Plays the unlock chime and vibration now (whichever are on), without unlocking anything." },
+				{ Kind::Header, L"Speed" },
+				{ Kind::Toggle, L"Hold B to fast-forward", &g_cfg.ff,
+				  L"Hold B for 2 seconds to speed up any scene, including talks with no skip prompt; let go to return to "
+				  L"normal. Runs at the fast-forward speed below." },
+				{ Kind::Slider, L"Fast-forward speed", &g_cfg.ffSpeed,
+				  L"How many times faster the game runs while you hold B.", 2, 8, 1, L"%.0fx" },
 				{ Kind::Header, L"Startup" },
 				{ Kind::Toggle, L"Skip intros with a press", &g_cfg.introSkip,
 				  L"Each press of Start or A skips the logo movie on screen: one movie per press, so spamming shows each "
 				  L"one for a split second. Takes effect the next time the game starts." },
+				{ Kind::Header, L"Diagnostics" },
+				{ Kind::Toggle, L"Log stutters", &g_cfg.probe,
+				  L"Writes what the game was doing during each hitch or frozen loading screen to AliceMod.log. "
+				  L"Takes effect the next time the game starts." },
 			};
 			return items;
 		}
@@ -931,6 +1001,38 @@ namespace AliceMod
 			canvas->OrgX = pOX; canvas->OrgY = pOY; canvas->ClipX = pCX; canvas->ClipY = pCY;
 		}
 
+		// A small ">> 8x" in the top right corner while fast-forward runs.
+		void DrawFFBadge(UCanvas* canvas)
+		{
+			UFont* font = AchievementOverlay::PickFont();
+			if (!font || !canvas->DefaultTexture) return;
+			AO_DrawCtx d;
+			d.canvas = canvas;
+			d.white = canvas->DefaultTexture;
+			d.whiteU = (float)canvas->DefaultTexture->SizeX;
+			d.whiteV = (float)canvas->DefaultTexture->SizeY;
+			UFont* prevFont = canvas->Font;
+			FColor prevColor = canvas->DrawColor;
+			float pOX = canvas->OrgX, pOY = canvas->OrgY, pCX = canvas->ClipX, pCY = canvas->ClipY;
+			canvas->OrgX = canvas->OrgY = 0.0f;
+			canvas->ClipX = (float)canvas->SizeX * 4.0f;
+			canvas->ClipY = (float)canvas->SizeY * 4.0f;
+			AchievementOverlay::UseFont(d, font);
+			g_unitH = d.fontUnitHeight > 1.0f ? d.fontUnitHeight : 16.0f;
+
+			const float W = (float)canvas->SizeX, H = (float)canvas->SizeY, s = std::min(W / 1280.0f, H / 800.0f);
+			wchar_t text[32];
+			swprintf(text, 32, L">> %.0fx", g_cfg.ffSpeed);
+			const float px = 26 * s, tw = TextW(d, text, px), pad = 12 * s;
+			const float x1 = W - 28 * s, y0 = 24 * s, x0 = x1 - tw - pad * 2, y1 = y0 + px + pad;
+			Rect(d, x0, y0, x1, y1, Lin(8, 4, 3, 170));
+			Text(d, text, x0 + pad, y0 + pad * 0.5f, px, FColor(244, 232, 210));
+
+			canvas->Font = prevFont;
+			canvas->DrawColor = prevColor;
+			canvas->OrgX = pOX; canvas->OrgY = pOY; canvas->ClipX = pCX; canvas->ClipY = pCY;
+		}
+
 		// ---- XInput hooks used only when MadnessPatch's SDL input is off ------------------------------------------
 
 		DWORD WINAPI XInputGetState_Own(DWORD index, XINPUT_STATE* state)
@@ -963,6 +1065,7 @@ namespace AliceMod
 			g_xinputSet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputSetState", &XInputSetState_Own);
 		}
 		std::thread([] { ChimeWav(); }).detach(); // synthesise the chime ahead of the first unlock
+		if (g_cfg.probe != 0) Probe::Start();
 	}
 
 	void Resolve()
@@ -1014,7 +1117,8 @@ namespace AliceMod
 		if (!state) return;
 		const double now = Now();
 		XINPUT_GAMEPAD& g = state->Gamepad;
-		if (!connected) { g = {}; return; }
+		if (!connected) { g = {}; g_bDownSince = 0.0; return; }
+		NoteB(g_open ? 0 : g.wButtons, now);
 		if (g_introActive.load()) { g_gameHeld = g.wButtons; g_gameHeldAt = now; }
 
 		// The menu stops drawing during movies and loading: close it so the pad is not blocked unseen.
@@ -1060,6 +1164,13 @@ namespace AliceMod
 		if (!g_updateCam || function != g_updateCam || !object) return;
 		ACamera* cam = (ACamera*)object;
 		const float fov = cam->CameraCache.POV.FOV;
+		// Title screen and main menus keep the game's view: widened, it shows past the menu set
+		// (a white screen at launch, red bars at the sides).
+		if (InFrontEnd(cam->WorldInfo, cam->PCOwner))
+		{
+			g_fovCam = nullptr;
+			return;
+		}
 		if (g_fovLogs < 40 && fabsf(fov - g_fovLogged) >= 2.0f)
 		{
 			g_fovLogs++;
@@ -1072,11 +1183,50 @@ namespace AliceMod
 		cam->CameraCache.POV.FOV = g_fovWritten;
 	}
 
+	void Tick()
+	{
+		Probe::GameFrame();
+
+		AAlicePlayerController* pc = g_State.AlicePlayerController;
+		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
+		if (wi != g_ffWorld)
+		{
+			if (g_ffOn) Log("[ff] new map: fast-forward off");
+			g_ffOn = false; // the old world is gone; the new one starts at its own speed
+			g_ffWorld = wi;
+		}
+		if (!wi) return;
+
+		const double now = Now(), down = g_bDownSince.load();
+		const bool want = g_cfg.ff != 0 && down > 0 && now - down >= kFFHold && now - g_padSeenAt.load() < 0.3 &&
+			!g_open && !InFrontEnd(wi, pc);
+		if (want)
+		{
+			if (!g_ffOn)
+			{
+				g_ffBase = wi->TimeDilation;
+				g_ffOn = true;
+				Log("[ff] B held %.1f s: game clock x%.0f (game's own %.2f)", now - down, g_cfg.ffSpeed, g_ffBase);
+			}
+			else if (wi->TimeDilation != g_ffWritten)
+				g_ffBase = wi->TimeDilation; // the game changed its speed meanwhile (slow motion): keep it, times ours
+			g_ffWritten = g_ffBase * (float)g_cfg.ffSpeed;
+			wi->TimeDilation = g_ffWritten;
+		}
+		else if (g_ffOn)
+		{
+			if (wi->TimeDilation == g_ffWritten) wi->TimeDilation = g_ffBase;
+			g_ffOn = false;
+			Log("[ff] released: normal speed");
+		}
+	}
+
 	void OnPostRender(UCanvas* canvas)
 	{
 		g_lastPostRender = Now();
 		if (!canvas || canvas->SizeX <= 0 || canvas->SizeY <= 0) return;
 		InstallWndProc();
 		if (g_open) DrawMenu(canvas);
+		else if (g_ffOn) DrawFFBadge(canvas);
 	}
 }

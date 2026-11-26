@@ -5,6 +5,8 @@ static safetyhook::InlineHook MainLoop_Hook{};
 
 static void* __fastcall Loop_Hook(int thisp, int)
 {
+	AliceMod::Tick();
+
 	if (g_State.AlicePlayerController && g_State.AlicePlayerController->PlayerInput)
 		g_State.isUsingGamepad = g_State.AlicePlayerController->PlayerInput->bUsingGamepad;
 

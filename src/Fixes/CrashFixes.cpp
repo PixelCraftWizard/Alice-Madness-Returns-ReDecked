@@ -148,6 +148,7 @@ static void OnFxActorLoop(safetyhook::Context& ctx)
 
 static void OnPresentResult(safetyhook::Context& ctx)
 {
+	AliceMod::Probe::RenderFrame();
 	if (ctx.eax == 0x88760872) // MAKE_D3DHRESULT(2162)
 	{
 		ctx.eax = 0x88760868; // D3DERR_DEVICELOST
