@@ -43,6 +43,7 @@ namespace AliceMod
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
 			double dxvkTexMem = 1024.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100), -1 = leave DXVK's default
+			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -62,6 +63,7 @@ namespace AliceMod
 			{ "Bloom", &g_cfg.bloom, 0, 100 },
 			{ "GameFOVInCutscenes", &g_cfg.cutsceneFov, 0, 1 },
 			{ "DXVKTextureMemory", &g_cfg.dxvkTexMem, -1, 3072 },
+			{ "DisableScaleformAMP", &g_cfg.noAmp, 0, 1 },
 		};
 
 		// DXVK pages managed texture memory in and out of 32-bit games' address space (d3d9.textureMemory, 100 MB by
@@ -70,6 +72,49 @@ namespace AliceMod
 		// shows in the first level load. The exe is large-address-aware (4 GB under WoW64), so the budget is raised
 		// to 1 GB before d3d9 creates its device: textures map once and stay mapped. (An explicit budget, not 0, whose
 		// meaning is not pinned down across DXVK versions.) DXVK reads DXVK_CONFIG when Direct3DCreate9 runs.
+		// The retail exe ships Scaleform GFx's AMP profiler server switched on: AmpServer::OpenConnection (exe+A74B20)
+		// starts a socket thread manager (UDP broadcast + listen threads) with the first movie. When the game toggles
+		// AMP off during a load (AmpServer::ToggleAmpState -> CloseConnection), releasing that manager joins its
+		// threads with WaitForSingleObject(INFINITE): the 12:58 log had the game thread blocked 1056 ms there right
+		// after the menu press (exe+AD47F0 dtor -> exe+AD4480 shutdown -> join). Not opening the connection leaves
+		// AmpServer's manager pointer null, which every AmpServer path checks except one send (exe+AD4180, only
+		// reached on a client connection), so that one gets a null guard as well. A desktop AMP client can no
+		// longer attach, which only Scaleform's developer tool did.
+		safetyhook::InlineHook g_ampOpen, g_ampSend;
+		std::atomic<int> g_ampBlocked{ 0 };
+
+		void __fastcall AmpOpenConnection_Own(void*, void*)
+		{
+			if (g_ampBlocked.fetch_add(1) == 0) LogF("[amp] Scaleform AMP server start blocked (no profiler threads)");
+		}
+
+		void __fastcall AmpThreadSendMessage_Own(void* self, void*, void* msg)
+		{
+			if (self) g_ampSend.thiscall<void>(self, msg);
+		}
+
+		bool CodeMatches(uintptr_t at, const unsigned char* bytes, size_t n)
+		{
+			return at && memcmp(reinterpret_cast<const void*>(at), bytes, n) == 0;
+		}
+
+		void DisableAmp()
+		{
+			if (g_cfg.noAmp == 0) { LogF("[amp] Scaleform AMP left on (DisableScaleformAMP=0)"); return; }
+			static const unsigned char kOpen[] = { 0x51, 0x53, 0x55, 0x8B, 0x2D };               // push ecx/ebx/ebp; mov ebp,[EnterCriticalSection]
+			static const unsigned char kSend[] = { 0x56, 0x57, 0x8D, 0xB1, 0xF4, 0x00, 0x00, 0x00 }; // push esi/edi; lea esi,[ecx+0xF4]
+			const uintptr_t open = GetAddress(Addr::AmpOpenConnection), send = GetAddress(Addr::AmpThreadSendMessage);
+			if (!CodeMatches(open, kOpen, sizeof kOpen) || !CodeMatches(send, kSend, sizeof kSend))
+			{
+				LogF("[amp] AMP code not found in this build: left on");
+				return;
+			}
+			g_ampSend = HookHelper::CreateHook(reinterpret_cast<void*>(send), &AmpThreadSendMessage_Own);
+			if (!g_ampSend) { LogF("[amp] send guard hook failed: AMP left on"); return; }
+			g_ampOpen = HookHelper::CreateHook(reinterpret_cast<void*>(open), &AmpOpenConnection_Own);
+			LogF("[amp] Scaleform AMP server %s", g_ampOpen ? "disabled" : "hook failed: left on");
+		}
+
 		void ConfigureDXVK()
 		{
 			if (g_cfg.dxvkTexMem < 0) { LogF("[dxvk] d3d9.textureMemory left at DXVK's default"); return; }
@@ -1305,6 +1350,7 @@ namespace AliceMod
 		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
 		LoadSettings();
 		ConfigureDXVK();
+		DisableAmp();
 		AchievementOverlay::g_onToast = &OnUnlock;
 		Log("[alice] AliceMod loaded: FOV %+.0f, aim controls %d, lock time %.2f s, lock window %.2f s, unlock sound %d, "
 			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.aim, g_cfg.lockTime, g_cfg.lockWindow, (int)g_cfg.sound,

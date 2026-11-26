@@ -267,6 +267,10 @@ enum class Addr
 	FindPackageFile,
 	LinkerPreload,
 
+	// AliceMod: Scaleform AMP profiler server (Current build only)
+	AmpOpenConnection,
+	AmpThreadSendMessage,
+
 	Count
 };
 
@@ -534,6 +538,10 @@ namespace Addresses
 		/* CacheDownloadedPackage          */ { 0x4F02E0, 0x4F0560, 0x4D97D0 },
 		/* FindPackageFile                 */ { 0x4EE4E0, 0x4EE760, 0x4D7EF0 },
 		/* LinkerPreload                   */ { 0x4CE030, 0x4CE0E0, 0x4B6020 },
+
+		// AliceMod: Scaleform AMP profiler server (found in the Current build's memory image only)
+		/* AmpOpenConnection               */ { 0, 0, 0xE74B20 },
+		/* AmpThreadSendMessage            */ { 0, 0, 0xED4180 },
 	};
 
 	inline void SetBuild(GameBuild build, uintptr_t moduleBase)
