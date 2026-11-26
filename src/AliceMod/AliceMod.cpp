@@ -680,10 +680,11 @@ namespace AliceMod
 				  0, 100, 5, L"%.0f%%" },
 				{ Kind::Header, L"Controls" },
 				{ Kind::Toggle, L"Hold R3 to aim", &g_cfg.holdR3,
-				  L"Made so the game plays well with the Steam Deck's gyro. Hold the right stick in to aim the Pepper "
-				  L"Grinder and let go to stop, so a Steam Input gyro set to work while R3 is held turns on exactly when you "
-				  L"aim. The mod checks the game's own aim state every frame, so aiming always matches the stick. "
-				  L"LT targeting is unchanged. Off: the game's own click-to-toggle." },
+				  L"Made so the game plays well with the Steam Deck's gyro, without a complicated Steam Input setup (no "
+				  L"touching the right pad to start aiming, turn on gyro and fire). Hold the right stick in to aim the "
+				  L"Pepper Grinder and let go to stop, so the only Steam Input rule you need is gyro on while R3 is held. "
+				  L"The mod checks the game's own aim state every frame, so aiming always matches the stick. LT targeting "
+				  L"is unchanged. Off: the game's own click-to-toggle." },
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
 				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
