@@ -1463,8 +1463,37 @@ namespace AliceMod
 		if (!wi) return;
 
 		const double now = Now(), down = g_bDownSince.load();
-		const bool want = g_cfg.ff != 0 && down > 0 && now - down >= kFFHold && now - g_padSeenAt.load() < 0.3 &&
+		const bool held = down > 0 && now - down >= kFFHold;
+		const bool want = g_cfg.ff != 0 && held && now - g_padSeenAt.load() < 0.3 &&
 			!g_open && !InFrontEnd(wi, pc);
+
+		// Diagnostics: B presses, what blocks a hold, and how fast the game clock really runs
+		static double s_lastDown = 0.0, s_blockLogged = 0.0, s_rateAt = 0.0;
+		static float s_rateGame = 0.0f;
+		if (down > 0 && s_lastDown == 0.0) s_lastDown = down;
+		if (down == 0.0 && s_lastDown > 0)
+		{
+			Log("[ff] B released after %.2f s", now - s_lastDown);
+			s_lastDown = 0.0;
+		}
+		if (held && !want && s_blockLogged != down)
+		{
+			s_blockLogged = down;
+			Log("[ff] B held but blocked: setting %d, pad seen %.2f s ago, menu %d, front end %d",
+				(int)g_cfg.ff, now - g_padSeenAt.load(), (int)g_open, (int)InFrontEnd(wi, pc));
+		}
+		if (g_ffOn || want)
+		{
+			if (s_rateAt == 0.0) { s_rateAt = now; s_rateGame = wi->TimeSeconds; }
+			else if (now - s_rateAt >= 0.5)
+			{
+				Log("[ff] game clock %.2fx real (TimeDilation %.2f, DeltaSeconds %.4f)",
+					(wi->TimeSeconds - s_rateGame) / (now - s_rateAt), wi->TimeDilation, wi->DeltaSeconds);
+				s_rateAt = now; s_rateGame = wi->TimeSeconds;
+			}
+		}
+		else s_rateAt = 0.0;
+
 		if (want)
 		{
 			if (!g_ffOn)
