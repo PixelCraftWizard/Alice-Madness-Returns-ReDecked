@@ -1409,8 +1409,13 @@ namespace AliceMod
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
 		BloomTick(pc, wi);
 		{
-			const int aimFlag = (!pc || !wi || InFrontEnd(wi, pc)) ? -1 : (int)pc->bFirstPersonViewActive;
-			if (g_gameAiming.exchange(aimFlag) != aimFlag) Log("[aim] game aim flag %d", aimFlag);
+			// Hold R3 needs only a controller that owns a pawn. It does not use InFrontEnd: in play that test
+			// still said "front end" (AliceEntry / bInMainMenu), so the mod hid R3 and never clicked.
+			const bool pawn = pc && wi && pc->Pawn;
+			const int aimFlag = pawn ? (int)pc->bFirstPersonViewActive : -1;
+			if (g_gameAiming.exchange(aimFlag) != aimFlag)
+				Log("[aim] game aim flag %d (controller %d, pawn %d, bInMainMenu %d, front end %d)", aimFlag,
+					pc ? 1 : 0, pawn ? 1 : 0, pc ? (int)pc->bInMainMenu : -1, (pc && wi) ? (int)InFrontEnd(wi, pc) : -1);
 		}
 		if (wi != g_ffWorld)
 		{
