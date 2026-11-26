@@ -29,7 +29,6 @@ namespace AliceMod
 		struct Settings
 		{
 			double fov = 0.0;          // degrees added to the 70-degree play view, -20..40
-			double holdR3 = 1.0;       // aim the Pepper Grinder only while R3 is held (for Steam Deck gyro)
 			double sound = 1.0;        // unlock chime
 			double vibration = 1.0;    // unlock vibration
 			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
@@ -47,7 +46,6 @@ namespace AliceMod
 		struct Key { const char* name; double* value; double lo, hi; };
 		const Key kKeys[] = {
 			{ "FieldOfView", &g_cfg.fov, -20, 40 },
-			{ "HoldR3ToAim", &g_cfg.holdR3, 0, 1 },
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
 			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
 			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
@@ -511,87 +509,9 @@ namespace AliceMod
 			return (float)std::min(std::atan(k * std::tan(fov * kHalfRad)) / kHalfRad, 170.0);
 		}
 
-		// ---- Hold R3 to aim ---------------------------------------------------------------------------------------
-		// The game toggles the Pepper Grinder with a right-stick click (EnterFPSByRS). Holding R3 should mean "aiming",
-		// so the real R3 is hidden and the mod clicks for the player whenever the game's own aim flag
-		// (AlicePlayerController.bFirstPersonViewActive, sampled each frame in Tick) disagrees with the stick. Because it
-		// compares against what the game reports instead of counting its own clicks, a missed click, a dodge or a
-		// cutscene that drops aim cannot leave the two out of step: the next frame sees the mismatch and corrects it.
-		// If the flag never moves after our clicks (a different build), it falls back to counting clicks.
-
+		// ---- Pad buttons the menu chord uses --------------------------------------------------------------------
 		constexpr WORD kRS = XINPUT_GAMEPAD_RIGHT_THUMB, kLS = XINPUT_GAMEPAD_LEFT_THUMB;
 		constexpr int kRelease = 20;
-		constexpr double kTapDown = 0.060, kTapGap = 0.060; // click held, then released, so the game sees two edges
-		constexpr double kConfirm = 0.600;                  // time the game gets to show the click in its flag
-		constexpr double kR3Settle = 0.040;                 // R3 alone this long before it counts (L3+R3 opens the menu)
-		constexpr int kMaxTries = 3;                        // clicks per R3 change before giving up (aim not allowed here)
-
-		std::atomic<int> g_gameAiming{ -1 }; // -1 no player / front end, else bFirstPersonViewActive
-
-		struct HoldAim
-		{
-			enum class Tap { Idle, Down, Gap, Confirm } tap = Tap::Idle;
-			double tapUntil = 0, r3Since = 0;
-			bool want = false;        // R3 held (settled, not part of the menu chord)
-			bool believed = false;    // our count of the game's state (used only until the flag is trusted)
-			bool flagTrusted = false; // the game's flag followed one of our clicks
-			int flagAtTap = -1, tries = 0;
-		} g_hold;
-
-		void HoldR3Filter(XINPUT_GAMEPAD& g, double now)
-		{
-			HoldAim& h = g_hold;
-			const WORD held = g.wButtons;
-			g.wButtons = held & ~kRS; // the game never sees the real R3 while this is on
-
-			// Desired state: R3 down without L3, for kR3Settle
-			const bool r3 = (held & (kRS | kLS)) == kRS;
-			if (!r3) h.r3Since = 0;
-			else if (h.r3Since == 0) h.r3Since = now;
-			const bool want = r3 && now - h.r3Since >= kR3Settle;
-			if (want != h.want) { h.want = want; h.tries = 0; }
-
-			const int flag = g_gameAiming.load();
-			switch (h.tap)
-			{
-			case HoldAim::Tap::Down:
-				g.wButtons |= kRS;
-				if (now >= h.tapUntil) { h.tap = HoldAim::Tap::Gap; h.tapUntil = now + kTapGap; }
-				return;
-			case HoldAim::Tap::Gap:
-				if (now >= h.tapUntil) { h.tap = HoldAim::Tap::Confirm; h.tapUntil = now + kConfirm; }
-				return;
-			case HoldAim::Tap::Confirm:
-				if (flag >= 0 && h.flagAtTap >= 0 && flag != h.flagAtTap)
-				{
-					if (!h.flagTrusted) Log("[aim] game aim flag follows the clicks: closed loop on");
-					h.flagTrusted = true;
-					h.believed = flag != 0;
-					h.tap = HoldAim::Tap::Idle;
-				}
-				else if (now >= h.tapUntil)
-				{
-					if (!h.flagTrusted) h.believed = !h.believed; // no flag to go by: count the click
-					h.tap = HoldAim::Tap::Idle;
-				}
-				else return;
-				break;
-			case HoldAim::Tap::Idle:
-				break;
-			}
-
-			if (flag < 0 || MoviePlaying()) { h.believed = false; return; } // no player, front end or movie: hands off
-			const bool aiming = h.flagTrusted ? flag != 0 : h.believed;
-			if (aiming == h.want || h.tries >= kMaxTries) return;
-			if (++h.tries == kMaxTries) Log("[aim] the game would not %s here after %d clicks; waiting for R3 to change",
-				h.want ? "aim" : "stop aiming", kMaxTries);
-			h.flagAtTap = flag;
-			h.tap = HoldAim::Tap::Down;
-			h.tapUntil = now + kTapDown;
-			g.wButtons |= kRS;
-			Log("[aim] R3 %s, game %s: click (%s)", h.want ? "held" : "let go", aiming ? "aiming" : "not aiming",
-				h.flagTrusted ? "game flag" : "counted");
-		}
 
 		// ---- Intro movies: one press skips one movie --------------------------------------------------------------
 
@@ -678,13 +598,6 @@ namespace AliceMod
 				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
-				{ Kind::Header, L"Controls" },
-				{ Kind::Toggle, L"Hold R3 to aim", &g_cfg.holdR3,
-				  L"Made so the game plays well with the Steam Deck's gyro, without a complicated Steam Input setup (no "
-				  L"touching the right pad to start aiming, turn on gyro and fire). Hold the right stick in to aim the "
-				  L"Pepper Grinder and let go to stop, so the only Steam Input rule you need is gyro on while R3 is held. "
-				  L"The mod checks the game's own aim state every frame, so aiming always matches the stick. LT targeting "
-				  L"is unchanged. Off: the game's own click-to-toggle." },
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
 				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
@@ -1258,8 +1171,8 @@ namespace AliceMod
 		ConfigureDXVK();
 		DisableAmp();
 		AchievementOverlay::g_onToast = &OnUnlock;
-		Log("[alice] AliceMod loaded: FOV %+.0f, hold R3 to aim %d, unlock sound %d, "
-			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.holdR3, (int)g_cfg.sound,
+		Log("[alice] AliceMod loaded: FOV %+.0f, unlock sound %d, "
+			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.sound,
 			(int)g_cfg.vibration, (int)UseSDLControllerInput);
 		if (!UseSDLControllerInput)
 		{
@@ -1350,8 +1263,6 @@ namespace AliceMod
 			if (g.wButtons == 0 && g.bLeftTrigger < kRelease && g.bRightTrigger < kRelease) g_swallow = false;
 			else { g = {}; return; }
 		}
-		if (g_cfg.holdR3 != 0) HoldR3Filter(g, now);
-		else g_hold = {};
 	}
 
 	void BeforeEvent(void* object, UFunction* function)
@@ -1408,15 +1319,6 @@ namespace AliceMod
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
 		BloomTick(pc, wi);
-		{
-			// Hold R3 needs only a controller that owns a pawn. It does not use InFrontEnd: in play that test
-			// still said "front end" (AliceEntry / bInMainMenu), so the mod hid R3 and never clicked.
-			const bool pawn = pc && wi && pc->Pawn;
-			const int aimFlag = pawn ? (int)pc->bFirstPersonViewActive : -1;
-			if (g_gameAiming.exchange(aimFlag) != aimFlag)
-				Log("[aim] game aim flag %d (controller %d, pawn %d, bInMainMenu %d, front end %d)", aimFlag,
-					pc ? 1 : 0, pawn ? 1 : 0, pc ? (int)pc->bInMainMenu : -1, (pc && wi) ? (int)InFrontEnd(wi, pc) : -1);
-		}
 		if (wi != g_ffWorld)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");
