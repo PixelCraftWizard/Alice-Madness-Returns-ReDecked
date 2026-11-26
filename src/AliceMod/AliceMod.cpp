@@ -40,6 +40,7 @@ namespace AliceMod
 			double toastStyle = 0.0;   // AchievementOverlay::g_toastStyle
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
+			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -57,6 +58,7 @@ namespace AliceMod
 			{ "AchievementStyle", &g_cfg.toastStyle, 0, 5 },
 			{ "AchievementPosition", &g_cfg.toastCorner, 0, 6 },
 			{ "Bloom", &g_cfg.bloom, 0, 100 },
+			{ "GameFOVInCutscenes", &g_cfg.cutsceneFov, 0, 1 },
 		};
 
 		void ApplyToastLook()
@@ -210,6 +212,7 @@ namespace AliceMod
 		// The front end: the AliceEntry map (title screen and main menus) or a controller in its main menu.
 		AWorldInfo* g_feWorld = nullptr;
 		bool g_feIsEntry = false;
+		bool g_inCutscene = false;
 		bool InFrontEnd(AWorldInfo* wi, APlayerController* pc)
 		{
 			if (pc && ((AAlicePlayerController*)pc)->bInMainMenu) return true;
@@ -605,6 +608,9 @@ namespace AliceMod
 				{ Kind::Slider, L"Field of view", &g_cfg.fov,
 				  L"Widens or narrows the camera. 0 is the game's own view; zoomed shots keep their framing.",
 				  -20, 40, 1, L"%.0f deg" },
+				{ Kind::Toggle, L"Game FOV in cutscenes", &g_cfg.cutsceneFov,
+				  L"Cutscenes use the game's own view, so a wide field of view does not show past the edges of the "
+				  L"scenery. Gameplay keeps the field of view above." },
 				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
@@ -1305,6 +1311,19 @@ namespace AliceMod
 		// Title screen and main menus keep the game's view: widened, it shows past the menu set
 		// (a white screen at launch, red bars at the sides).
 		if (InFrontEnd(cam->WorldInfo, cam->PCOwner))
+		{
+			g_fovCam = nullptr;
+			return;
+		}
+		// Cutscenes: the controller is in cinematic mode, or a matinee camera holds the view
+		const bool cine = g_cfg.cutsceneFov != 0 && ((cam->PCOwner && cam->PCOwner->bCinematicMode) ||
+			(cam->ViewTarget.Target && cam->ViewTarget.Target->IsA(ACameraActor::StaticClass())));
+		if (cine != g_inCutscene)
+		{
+			g_inCutscene = cine;
+			Log("[fov] %s", cine ? "cutscene: the game's own FOV" : "cutscene over: FOV setting back on");
+		}
+		if (cine)
 		{
 			g_fovCam = nullptr;
 			return;
