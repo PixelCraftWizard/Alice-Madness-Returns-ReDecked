@@ -156,14 +156,15 @@ namespace AliceMod
 		bool MoviePlaying() { return Now() - g_lastPostRender.load() > 0.25; }
 
 		// ---- Hold B to fast-forward (the port's alice_hold_b_fast_forward) -------------------------------------------
-		// Scales WorldInfo->TimeDilation, the engine's own game clock: MadnessPatch's high-FPS fixes divide it back out,
-		// and the game's own slow motion is kept (ours multiplies it and gives it back on release).
+		// Scales GameInfo->DebugGameSpeed, which the engine folds into WorldInfo->TimeDilation every frame (see Tick):
+		// MadnessPatch's high-FPS fixes divide TimeDilation back out, and the game's own slow motion is kept.
 
 		constexpr double kFFHold = 2.0;          // s B is held before the game speeds up
 		std::atomic<double> g_bDownSince{ 0.0 }; // 0 = B up
 		std::atomic<double> g_padSeenAt{ 0.0 };
 		std::atomic<bool> g_ffOn{ false };
 		AWorldInfo* g_ffWorld = nullptr;
+		AGameInfo* g_ffGame = nullptr;
 		float g_ffBase = 1.0f, g_ffWritten = 0.0f;
 
 		void NoteB(WORD buttons, double now)
@@ -1494,24 +1495,33 @@ namespace AliceMod
 		}
 		else s_rateAt = 0.0;
 
-		if (want)
+		// The speed lever is GameInfo->DebugGameSpeed, not WorldInfo->TimeDilation: Alice's UWorld::Tick (exe+39A0C0
+		// in the Current build) starts every frame with Game->SetGameSpeedEx(DebugGameSpeed * effect slow motion *
+		// Matinee slomo), which overwrites TimeDilation before DeltaSeconds is scaled by it (exe+39A463). So a write
+		// to TimeDilation never reached the clock (the 12:58 log: TimeDilation 1.00, clock 1.00x while B was held),
+		// while DebugGameSpeed is multiplied in by the game itself, with its own slow motion still on top.
+		AGameInfo* game = wi->Game;
+		if (g_ffOn && game != g_ffGame) g_ffOn = false; // a new GameInfo starts at its own speed
+		if (want && game)
 		{
 			if (!g_ffOn)
 			{
-				g_ffBase = wi->TimeDilation;
+				g_ffGame = game;
+				g_ffBase = game->DebugGameSpeed > 0.0f ? game->DebugGameSpeed : 1.0f;
 				g_ffOn = true;
-				Log("[ff] B held %.1f s: game clock x%.0f (game's own %.2f)", now - down, g_cfg.ffSpeed, g_ffBase);
+				Log("[ff] B held %.1f s: game clock x%.0f (DebugGameSpeed %.2f, TimeDilation %.2f)",
+					now - down, g_cfg.ffSpeed, game->DebugGameSpeed, wi->TimeDilation);
 			}
-			else if (wi->TimeDilation != g_ffWritten)
-				g_ffBase = wi->TimeDilation; // the game changed its speed meanwhile (slow motion): keep it, times ours
+			else if (game->DebugGameSpeed != g_ffWritten)
+				g_ffBase = game->DebugGameSpeed; // something else changed it meanwhile: keep that, times ours
 			g_ffWritten = g_ffBase * (float)g_cfg.ffSpeed;
-			wi->TimeDilation = g_ffWritten;
+			game->DebugGameSpeed = g_ffWritten;
 		}
 		else if (g_ffOn)
 		{
-			if (wi->TimeDilation == g_ffWritten) wi->TimeDilation = g_ffBase;
+			if (game && game == g_ffGame && game->DebugGameSpeed == g_ffWritten) game->DebugGameSpeed = g_ffBase;
 			g_ffOn = false;
-			Log("[ff] released: normal speed");
+			Log("[ff] released: normal speed (DebugGameSpeed %.2f)", game ? game->DebugGameSpeed : 0.0f);
 		}
 	}
 
