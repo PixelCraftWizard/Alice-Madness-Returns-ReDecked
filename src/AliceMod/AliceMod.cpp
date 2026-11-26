@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <thread>
+#include <unordered_map>
 
 #pragma comment(lib, "winmm.lib")
 
@@ -36,6 +37,9 @@ namespace AliceMod
 			double ff = 1.0;           // hold B for 2 s to run the game faster
 			double ffSpeed = 8.0;      // x, 2..8
 			double probe = 1.0;        // stutter probe (StutterProbe.cpp), read at start
+			double toastStyle = 0.0;   // AchievementOverlay::g_toastStyle
+			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
+			double bloom = 100.0;      // % of the game's own bloom, 0..100
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -50,12 +54,22 @@ namespace AliceMod
 			{ "HoldBFastForward", &g_cfg.ff, 0, 1 },
 			{ "FastForwardSpeed", &g_cfg.ffSpeed, 2, 8 },
 			{ "LogStutters", &g_cfg.probe, 0, 1 },
+			{ "AchievementStyle", &g_cfg.toastStyle, 0, 5 },
+			{ "AchievementPosition", &g_cfg.toastCorner, 0, 6 },
+			{ "Bloom", &g_cfg.bloom, 0, 100 },
 		};
+
+		void ApplyToastLook()
+		{
+			AchievementOverlay::g_toastStyle = (int)g_cfg.toastStyle;
+			AchievementOverlay::g_toastCorner = (int)g_cfg.toastCorner;
+		}
 
 		void LoadSettings()
 		{
 			for (const Key& k : kKeys)
 				*k.value = std::clamp((double)IniHelper::ReadFloat("AliceMod", k.name, (float)*k.value), k.lo, k.hi);
+			ApplyToastLook();
 		}
 
 		void SaveSettings()
@@ -134,6 +148,63 @@ namespace AliceMod
 			g_padSeenAt = now;
 			if (!(buttons & XINPUT_GAMEPAD_B)) g_bDownSince = 0.0;
 			else if (g_bDownSince.load() == 0.0) g_bDownSince = now;
+		}
+
+		// ---- Bloom -----------------------------------------------------------------------------------------------------
+		// The engine blends its bloom strength every frame toward the values set by the map, its post-process volumes,
+		// the player's override and the camera, so those sources are scaled (not the blended result): each one keeps its
+		// original, and a value the game writes anew becomes the new original. 100% writes the originals back.
+
+		struct ScaledF { float orig, written; };
+		std::unordered_map<float*, ScaledF> g_bloomKeep;  // the player's settings and the post-process chains
+		std::unordered_map<float*, ScaledF> g_bloomWorld; // this map's settings, volumes and camera
+		AWorldInfo* g_bloomWorldInfo = nullptr;
+
+		float BloomFactor() { return (float)(std::clamp(g_cfg.bloom, 0.0, 100.0) / 100.0); }
+
+		void ScaleF(std::unordered_map<float*, ScaledF>& m, float* f, float k)
+		{
+			auto it = m.find(f);
+			if (it == m.end()) it = m.emplace(f, ScaledF{ *f, 0.0f }).first;
+			else if (*f != it->second.written) it->second.orig = *f; // the game set a new value
+			it->second.written = it->second.orig * k;
+			*f = it->second.written;
+		}
+
+		void ScaleChain(UPostProcessChain* chain, float k)
+		{
+			static UClass* bloomClass = UDOFAndBloomEffect::StaticClass();
+			if (!chain || !bloomClass) return;
+			for (int32_t i = 0; i < chain->Effects.size(); i++)
+			{
+				UPostProcessEffect* e = chain->Effects[i];
+				if (e && e->IsA(bloomClass)) ScaleF(g_bloomKeep, &((UDOFAndBloomEffect*)e)->BloomScale, k);
+			}
+		}
+
+		void BloomTick(AAlicePlayerController* pc, AWorldInfo* wi)
+		{
+			const float k = BloomFactor();
+			if (wi != g_bloomWorldInfo)
+			{
+				g_bloomWorld.clear(); // the old map's objects are gone
+				g_bloomWorldInfo = wi;
+			}
+			if (g_State.AliceEngine) ScaleChain(g_State.AliceEngine->DefaultPostProcess, k);
+			if (wi)
+			{
+				ScaleF(g_bloomWorld, &wi->DefaultPostProcessSettings.Bloom_Scale, k);
+				int guard = 0;
+				for (APostProcessVolume* v = wi->HighestPriorityPostProcessVolume; v && guard < 1024; v = v->NextLowerPriorityVolume, guard++)
+					ScaleF(g_bloomWorld, &v->Settings.Bloom_Scale, k);
+			}
+			static UClass* localPlayerClass = ULocalPlayer::StaticClass();
+			if (pc && pc->Player && localPlayerClass && pc->Player->IsA(localPlayerClass))
+			{
+				ULocalPlayer* lp = (ULocalPlayer*)pc->Player;
+				ScaleF(g_bloomKeep, &lp->PostProcessSettingsOverride.Bloom_Scale, k);
+				ScaleChain(lp->PlayerPostProcess, k);
+			}
 		}
 
 		// The front end: the AliceEntry map (title screen and main menus) or a controller in its main menu.
@@ -534,6 +605,9 @@ namespace AliceMod
 				{ Kind::Slider, L"Field of view", &g_cfg.fov,
 				  L"Widens or narrows the camera. 0 is the game's own view; zoomed shots keep their framing.",
 				  -20, 40, 1, L"%.0f deg" },
+				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
+				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
+				  0, 100, 5, L"%.0f%%" },
 				{ Kind::Header, L"Controls" },
 				{ Kind::Choice, L"Aim controls", &g_cfg.aim,
 				  L"Original: the game's own. Half-pull Full-pull: pull LT partway to aim the Pepper Grinder; pull it all the way "
@@ -547,11 +621,22 @@ namespace AliceMod
 				{ Kind::Slider, L"Lock window", &g_cfg.lockWindow,
 				  L"Half-pull Full-pull: after you let go of a locked aim, a new pull within this time aims again, still locked, "
 				  L"at any depth.", 0.1, 2.0, 0.05, L"%.2f s" },
+				{ Kind::Header, L"Achievements" },
+				{ Kind::Action, L"Open achievements list", nullptr,
+				  L"Shows every achievement and your progress (the same list as HOME, or L3 + D-pad up)." },
+				{ Kind::Choice, L"Popup style", &g_cfg.toastStyle,
+				  L"How the unlock popup looks. The chime and vibration play with every style.",
+				  0, 5, 1, L"", { L"Alice", L"Xbox 360", L"Xbox One / Series X", L"PS3", L"PS4", L"PS5" } },
+				{ Kind::Choice, L"Popup position", &g_cfg.toastCorner,
+				  L"Where the unlock popup appears. Style default puts it where that console shows it.",
+				  0, 6, 1, L"", { L"Style default", L"Top left", L"Top centre", L"Top right", L"Bottom left", L"Bottom centre",
+				  L"Bottom right" } },
 				{ Kind::Toggle, L"Unlock sound", &g_cfg.sound, L"A chime when you earn an achievement." },
 				{ Kind::Toggle, L"Unlock vibration", &g_cfg.vibration,
 				  L"A short controller pulse, timed to the chime, when you earn an achievement." },
-				{ Kind::Action, L"Test unlock feedback", nullptr,
-				  L"Plays the unlock chime and vibration now (whichever are on), without unlocking anything." },
+				{ Kind::Action, L"Test unlock popup", nullptr,
+				  L"Shows a sample popup in the chosen style and place, with the chime and vibration (whichever are on), "
+				  L"without unlocking anything." },
 				{ Kind::Header, L"Speed" },
 				{ Kind::Toggle, L"Hold B to fast-forward", &g_cfg.ff,
 				  L"Hold B for 2 seconds to speed up any scene, including talks with no skip prompt; let go to return to "
@@ -615,12 +700,24 @@ namespace AliceMod
 				*item.value = *item.value != 0 ? 0.0 : 1.0;
 				break;
 			case Kind::Action:
-				if (dir > 0) PlayFeedback("test from PC Settings");
+				if (dir <= 0) return;
+				if (wcscmp(item.label, L"Open achievements list") == 0)
+				{
+					SetOpen(false, "open achievements list");
+					AchievementOverlay::g_visible = true;
+					Log("[menu] achievements list opened");
+				}
+				else
+				{
+					Log("[menu] test unlock popup");
+					AchievementOverlay::PushToast(0); // its callback plays the chime and vibration
+				}
 				return;
 			default:
 				return;
 			}
 			Log("[menu] %ls = %.2f", item.label, *item.value);
+			ApplyToastLook();
 			SaveSettings();
 		}
 
@@ -1163,6 +1260,7 @@ namespace AliceMod
 	{
 		if (!g_updateCam || function != g_updateCam || !object) return;
 		ACamera* cam = (ACamera*)object;
+		if (cam->WorldInfo == g_bloomWorldInfo) ScaleF(g_bloomWorld, &cam->CamPostProcessSettings.Bloom_Scale, BloomFactor());
 		const float fov = cam->CameraCache.POV.FOV;
 		// Title screen and main menus keep the game's view: widened, it shows past the menu set
 		// (a white screen at launch, red bars at the sides).
@@ -1189,6 +1287,7 @@ namespace AliceMod
 
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
+		BloomTick(pc, wi);
 		if (wi != g_ffWorld)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");

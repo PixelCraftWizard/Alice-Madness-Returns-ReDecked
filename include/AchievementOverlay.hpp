@@ -819,6 +819,7 @@ namespace AchievementOverlay
             BadgeFace,
             BadgeCore,
             Pip,        // footer separators, scrollbar ends
+            Disc,       // AliceMod: a round dot; its quarters are the corners of rounded boxes
             Count
         };
 
@@ -841,6 +842,7 @@ namespace AchievementOverlay
             { 32, 32, true, true, 16.5f, 16.5f },   // BadgeFace
             { 32, 32, true, true, 16.5f, 16.5f },   // BadgeCore
             { 16, 16, true, true, 8.5f, 8.5f },     // Pip
+            { 64, 64, true, true, 32.0f, 32.0f },   // Disc
         };
 
         inline Texture g_tex[Count];
@@ -865,6 +867,7 @@ namespace AchievementOverlay
                 case BadgeFace: return InDiamond(id, x, y, 6.8f, 6.8f);
                 case BadgeCore: return InDiamond(id, x, y, 4.1f, 4.1f);
                 case Pip: return InDiamond(id, x, y, 3.3f, 3.3f);
+                case Disc: return (x - 32.0f) * (x - 32.0f) + (y - 32.0f) * (y - 32.0f) <= 32.0f * 32.0f;
 
                 case Spear:
                 {
@@ -1875,6 +1878,190 @@ namespace AchievementOverlay
         }
     }
 
+    // ---- AliceMod: console-style unlock popups -----------------------------------------------------------------
+    // Look-alikes drawn from plain shapes (no logos or console artwork); every style keeps the chime and vibration,
+    // which come from PushToast's callback, not from the drawing.
+    // Style: 0 Alice (MadnessPatch's card), 1 Xbox 360, 2 Xbox One / Series X, 3 PS3, 4 PS4, 5 PS5.
+    // Corner: 0 the style's usual place, 1 top left, 2 top centre, 3 top right, 4 bottom left, 5 bottom centre, 6 bottom right.
+    inline int g_toastStyle = 0;
+    inline int g_toastCorner = 0;
+
+    inline int ToastDefaultCorner(int style)
+    {
+        switch (style)
+        {
+            case 1: case 2: return 5; // Xbox: bottom centre
+            case 3: case 5: return 3; // PS3, PS5: top right
+            case 4: return 1;         // PS4: top left
+            default: return 5;        // the Alice card: bottom centre
+        }
+    }
+
+    inline void RoundRect(DrawCtx& d, float x, float y, float w, float h, float r, const FLinearColor& c)
+    {
+        r = floorf(std::min(r, std::min(w, h) * 0.5f));
+        const Texture& t = Shapes::Get(Shapes::Disc);
+        if (!t.tex || r < 1.0f) { FillRect(d, x, y, w, h, c); return; }
+        const float q = t.w * 0.5f;
+        DrawTex(d, t, x, y, r, r, 0, 0, q, q, c);
+        DrawTex(d, t, x + w - r, y, r, r, q, 0, q, q, c);
+        DrawTex(d, t, x, y + h - r, r, r, 0, q, q, q, c);
+        DrawTex(d, t, x + w - r, y + h - r, r, r, q, q, q, q, c);
+        FillRect(d, x + r, y, w - 2 * r, h, c);
+        FillRect(d, x, y + r, r, h - 2 * r, c);
+        FillRect(d, x + w - r, y + r, r, h - 2 * r, c);
+    }
+
+    inline void Disc(DrawCtx& d, float cx, float cy, float r, const FLinearColor& c)
+    {
+        const Texture& t = Shapes::Get(Shapes::Disc);
+        if (t.tex) DrawTex(d, t, cx - r, cy - r, r * 2, r * 2, c);
+    }
+
+    // A small cup: bowl, handles, stem and foot
+    inline void Trophy(DrawCtx& d, float x, float y, float sz, const FLinearColor& c)
+    {
+        RoundRect(d, x + sz * 0.22f, y, sz * 0.56f, sz * 0.52f, sz * 0.26f, c);
+        FillRect(d, x + sz * 0.22f, y, sz * 0.56f, sz * 0.2f, c);
+        Disc(d, x + sz * 0.17f, y + sz * 0.17f, sz * 0.12f, c);
+        Disc(d, x + sz * 0.83f, y + sz * 0.17f, sz * 0.12f, c);
+        FillRect(d, x + sz * 0.44f, y + sz * 0.5f, sz * 0.12f, sz * 0.24f, c);
+        RoundRect(d, x + sz * 0.26f, y + sz * 0.74f, sz * 0.48f, sz * 0.16f, sz * 0.05f, c);
+    }
+
+    // One line that fits maxW: shrinks the text to 80 % first, then cuts it with "..."
+    inline std::wstring FitLine(DrawCtx& d, const std::wstring& text, float maxW, float& scale)
+    {
+        if (TextWidth(d, text.c_str(), scale) <= maxW) return text;
+        const float shrunk = scale * 0.8f;
+        if (TextWidth(d, text.c_str(), shrunk) <= maxW) { scale = shrunk; return text; }
+        scale = shrunk;
+        std::wstring cut = text;
+        while (!cut.empty() && TextWidth(d, (cut + L"...").c_str(), scale) > maxW) cut.pop_back();
+        while (!cut.empty() && cut.back() == L' ') cut.pop_back();
+        return cut + L"...";
+    }
+
+    inline float PxScale(DrawCtx& d, float px) { return px * d.s / d.fontUnitHeight; }
+
+    inline void ToastSize(DrawCtx& d, int style, const std::wstring& name, float& w, float& h)
+    {
+        const float s = d.s;
+        switch (style)
+        {
+            case 1: // Xbox 360: a pill as long as its text
+            {
+                const float tw = std::max(TextWidth(d, name.c_str(), PxScale(d, 18)), TextWidth(d, L"Achievement unlocked", PxScale(d, 15)));
+                h = floorf(64 * s);
+                w = floorf(std::clamp(tw + 64 * s + 40 * s, 300 * s, 560 * s));
+                break;
+            }
+            case 2: w = floorf(400 * s); h = floorf(76 * s); break;
+            case 3: w = floorf(340 * s); h = floorf(58 * s); break;
+            case 4: w = floorf(390 * s); h = floorf(70 * s); break;
+            default: w = floorf(420 * s); h = floorf(84 * s); break; // PS5
+        }
+    }
+
+    inline void ToastIcon(DrawCtx& d, int id, float x, float y, float size, float alpha)
+    {
+        if (id >= 0 && id < (int)g_achievements.size() && g_achievements[id].tex)
+            DrawIcon(d, g_achievements[id], x, y, size, WithAlpha(kWhite, alpha));
+        else
+            FillRect(d, x, y, size, size, Srgb(70, 70, 70, alpha));
+    }
+
+    inline void DrawStyledToast(DrawCtx& d, int style, float x, float y, float w, float h, float alpha, float t, int id,
+                                const std::wstring& name, const std::wstring& desc)
+    {
+        const float s = d.s;
+        DrawSoftBox(d, x + 3 * s, y + 6 * s, w - 6 * s, h - 6 * s, 12 * s, WithAlpha(kBlack, 0.45f * alpha));
+
+        switch (style)
+        {
+            case 1: // Xbox 360: a ring pops in, then the dark pill grows out of it
+            {
+                const float r = h * 0.5f;
+                float grow = std::clamp((t - 220.0f) / 320.0f, 0.0f, 1.0f);
+                grow = 1.0f - (1.0f - grow) * (1.0f - grow);
+                const float pw = floorf(h + (w - h) * grow);
+                RoundRect(d, x, y, pw, h, r, Srgb(38, 38, 38, 0.94f * alpha));
+                float pop = std::clamp(t / 220.0f, 0.0f, 1.0f);
+                pop = 1.0f + 0.12f * sinf(pop * 3.14159f);
+                Disc(d, x + r, y + r, (r - 5 * s) * pop, Srgb(235, 235, 235, alpha));
+                Disc(d, x + r, y + r, (r - 9 * s) * pop, Srgb(30, 30, 30, alpha));
+                const float is = floorf((r - 12 * s) * 1.3f);
+                ToastIcon(d, id, x + r - is * 0.5f, y + r - is * 0.5f, is, alpha);
+                const float ta = alpha * std::clamp((t - 420.0f) / 200.0f, 0.0f, 1.0f);
+                if (ta > 0.0f)
+                {
+                    float ns = PxScale(d, 18);
+                    const std::wstring line = FitLine(d, name, w - h - 30 * s, ns);
+                    DrawTextLine(d, L"Achievement unlocked", x + h + 8 * s, y + 12 * s, PxScale(d, 15), Faded(FColor(200, 200, 200), ta));
+                    DrawTextLine(d, line.c_str(), x + h + 8 * s, y + 32 * s, ns, Faded(FColor(255, 255, 255), ta));
+                }
+                break;
+            }
+            case 2: // Xbox One / Series X: a dark card, the icon on a green disc
+            {
+                RoundRect(d, x, y, w, h, 6 * s, Srgb(28, 28, 28, 0.96f * alpha));
+                const float r = 28 * s, cx = x + 14 * s + r, cy = y + h * 0.5f;
+                float pop = std::clamp(t / 260.0f, 0.0f, 1.0f);
+                Disc(d, cx, cy, r * (0.6f + 0.4f * pop), Srgb(16, 124, 16, alpha));
+                const float is = floorf(30 * s);
+                ToastIcon(d, id, cx - is * 0.5f, cy - is * 0.5f, is, alpha);
+                const float tx = cx + r + 16 * s;
+                float ns = PxScale(d, 19);
+                const std::wstring line = FitLine(d, name, x + w - 16 * s - tx, ns);
+                DrawTextLine(d, L"Achievement unlocked", tx, y + 14 * s, PxScale(d, 15), Faded(FColor(190, 190, 190), alpha));
+                DrawTextLine(d, line.c_str(), tx, y + 36 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                break;
+            }
+            case 3: // PS3: a small see-through box with a thin border
+            {
+                RoundRect(d, x, y, w, h, 5 * s, Srgb(200, 200, 200, 0.35f * alpha));
+                RoundRect(d, x + 1, y + 1, w - 2, h - 2, 4 * s, Srgb(10, 10, 12, 0.82f * alpha));
+                const float is = floorf(44 * s);
+                ToastIcon(d, id, x + 7 * s, y + (h - is) * 0.5f, is, alpha);
+                const float tx = x + 7 * s + is + 10 * s;
+                Trophy(d, tx, y + 9 * s, 14 * s, Srgb(215, 215, 215, alpha));
+                DrawTextLine(d, L"You have earned a trophy.", tx + 19 * s, y + 7 * s, PxScale(d, 14), Faded(FColor(235, 235, 235), alpha));
+                float ns = PxScale(d, 15);
+                const std::wstring line = FitLine(d, name, x + w - 10 * s - tx, ns);
+                DrawTextLine(d, line.c_str(), tx, y + 30 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                break;
+            }
+            case 4: // PS4: a flat slate bar
+            {
+                FillRect(d, x, y, w, h, Srgb(30, 34, 42, 0.95f * alpha));
+                FillRect(d, x, y + h - 2 * s, w, 2 * s, Srgb(70, 110, 190, alpha));
+                const float is = floorf(54 * s);
+                ToastIcon(d, id, x + 8 * s, y + (h - is) * 0.5f - 1 * s, is, alpha);
+                const float tx = x + 8 * s + is + 14 * s;
+                DrawTextLine(d, L"You've earned a trophy.", tx, y + 12 * s, PxScale(d, 15), Faded(FColor(185, 190, 200), alpha));
+                Trophy(d, tx, y + 38 * s, 16 * s, Srgb(220, 220, 225, alpha));
+                float ns = PxScale(d, 17);
+                const std::wstring line = FitLine(d, name, x + w - 12 * s - tx - 22 * s, ns);
+                DrawTextLine(d, line.c_str(), tx + 22 * s, y + 35 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                break;
+            }
+            default: // PS5: a rounded dark card, name first, "Trophy earned" under it
+            {
+                RoundRect(d, x, y, w, h, 14 * s, Srgb(36, 36, 40, 0.97f * alpha));
+                const float is = floorf(60 * s);
+                ToastIcon(d, id, x + 12 * s, y + (h - is) * 0.5f, is, alpha);
+                const float tx = x + 12 * s + is + 16 * s;
+                float ns = PxScale(d, 19);
+                const std::wstring line = FitLine(d, name, x + w - 16 * s - tx, ns);
+                DrawTextLine(d, line.c_str(), tx, y + 18 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                Trophy(d, tx, y + 48 * s, 15 * s, Srgb(200, 200, 205, alpha));
+                DrawTextLine(d, L"Trophy earned", tx + 21 * s, y + 46 * s, PxScale(d, 15), Faded(FColor(175, 175, 182), alpha));
+                break;
+            }
+        }
+        (void)desc;
+    }
+
     inline void DrawUnlockToast(DrawCtx& d)
     {
         std::lock_guard<std::mutex> lock(g_toastMutex);
@@ -1911,8 +2098,7 @@ namespace AchievementOverlay
         const float spacing = 10.0f * s;
         const float pad = 24.0f * s;
         const float iconSize = 60.0f * s;
-        // AliceMod: bottom centre, sliding up from the bottom edge; later toasts stack above
-        const float x = floorf((dispW - toastW) * 0.5f);
+        // AliceMod: placed by g_toastCorner (below), sliding in from the nearer edge; later toasts stack inwards
         const float bottomMargin = 48.0f * s;
 
         const float headScale = (15.0f * s) / d.fontUnitHeight;
@@ -1928,7 +2114,16 @@ namespace AchievementOverlay
         if (g_toastNameWrap.size() < g_toasts.size()) g_toastNameWrap.resize(g_toasts.size());
         if (g_toastDescWrap.size() < g_toasts.size()) g_toastDescWrap.resize(g_toasts.size());
 
+        // AliceMod: style and screen position
+        const int style = (g_toastStyle >= 0 && g_toastStyle <= 5) ? g_toastStyle : 0;
+        int corner = g_toastCorner;
+        if (corner < 1 || corner > 6) corner = ToastDefaultCorner(style);
+        const bool fromTop = corner <= 3;
+        const int column = (corner - 1) % 3; // 0 left, 1 centre, 2 right
+        const float edge = 22.0f * s;
+
         float slotBottom = dispH - bottomMargin;
+        float slotTop = edge + 4.0f * s;
         for (size_t ti = 0; ti < g_toasts.size(); ti++)
         {
             ToastItem& it = g_toasts[ti];
@@ -1965,9 +2160,13 @@ namespace AchievementOverlay
             float textH = headBlock + g_toastNameWrap[ti].lines.size() * nameH + g_toastDescWrap[ti].lines.size() * descH;
             float bodyH = textH > iconSize ? textH : iconSize;
             float toastH = floorf(bodyH + pad * 2.0f);
+            float cardW = toastW;
+            if (style != 0) ToastSize(d, style, name, cardW, toastH);
 
-            // Ease the vertical slot so cards drop down when one below expires
-            const float targetY = slotBottom - toastH;
+            float x = column == 0 ? edge : column == 1 ? floorf((dispW - cardW) * 0.5f) : floorf(dispW - edge - cardW);
+
+            // Ease the vertical slot so cards close up when an earlier one expires
+            const float targetY = fromTop ? slotTop : slotBottom - toastH;
             if (!it.placed)
             {
                 it.animY = targetY; it.placed = true;
@@ -1976,7 +2175,16 @@ namespace AchievementOverlay
             {
                 it.animY += (targetY - it.animY) * 0.25f;
             }
-            float y = floorf(it.animY + slide * (dispH - targetY + 10.0f));
+            float y = fromTop ? floorf(it.animY - slide * (targetY + toastH + 10.0f))
+                              : floorf(it.animY + slide * (dispH - targetY + 10.0f));
+            if (fromTop) slotTop += toastH + spacing;
+            else slotBottom -= toastH + spacing;
+
+            if (style != 0)
+            {
+                DrawStyledToast(d, style, x, y, cardW, toastH, alpha, t, id, name, desc);
+                continue;
+            }
 
             DrawSoftBox(d, x + 4.0f * s, y + 8.0f * s, toastW - 8.0f * s, toastH - 8.0f * s, 14.0f * s, WithAlpha(kBlack, 0.55f * alpha));
             DrawPanel(d, x, y, toastW, toastH, alpha, true);
@@ -2010,8 +2218,6 @@ namespace AchievementOverlay
                 DrawTextLine(d, line.c_str(), x + textX, ty, descScale, Faded(kDescColor, alpha));
                 ty += descH;
             }
-
-            slotBottom -= toastH + spacing;
         }
     }
 
