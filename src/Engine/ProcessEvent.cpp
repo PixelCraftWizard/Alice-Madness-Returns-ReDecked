@@ -59,6 +59,7 @@ static void __fastcall ProcessEvent_Hook(int This, void*, UFunction* Function, i
 		}
 	}
 
+	AliceMod::BeforeEvent((void*)This, Function);
 	size_t cameraEvent = HighFPSCamera::BeforeEvent((UObject*)This, Function, (void*)uParams);
 	ProcessEvent.thiscall<void>(This, Function, uParams, uResult);
 	HighFPSCamera::AfterEvent(cameraEvent);
@@ -93,6 +94,11 @@ static void __fastcall ProcessEvent_Hook(int This, void*, UFunction* Function, i
 		AchievementOverlay::OnPostRender(reinterpret_cast<UGameViewportClient_eventPostRender_Params*>(uParams)->Canvas);
 	}
 
+	if (Function == g_viewportPostRender && uParams)
+	{
+		AliceMod::OnPostRender(reinterpret_cast<UGameViewportClient_eventPostRender_Params*>(uParams)->Canvas); // drawn over the achievement list
+	}
+
 	if (FixAspectRatio && g_State.isWideScreen && Function == g_updateCam && This && g_State.bRealGameplay)
 	{
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
@@ -120,6 +126,8 @@ static void __fastcall ProcessEvent_Hook(int This, void*, UFunction* Function, i
 			cam->CameraCache.POV.FOV = eased;
 		}
 	}
+
+	AliceMod::AfterEvent((void*)This, Function); // the FOV slider, on top of the aspect fix
 }
 
 void ResolveProcessEventFunctions()
@@ -128,6 +136,7 @@ void ResolveProcessEventFunctions()
 	g_calloutPC = UFunction::FindFunction("Function AliceGame.AlicePlayerController.GetCalloutPlatform");
 	g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
 	g_viewportPostRender = UFunction::FindFunction("Function Engine.GameViewportClient.PostRender");
+	AliceMod::Resolve();
 
 	g_meleeAttack = UFunction::FindFunction("Function AliceGame.AlicePlayerController.MeleeAttack");
 	g_weaponAttack = UFunction::FindFunction("Function AliceGame.AlicePlayerController.WeaponAttack");

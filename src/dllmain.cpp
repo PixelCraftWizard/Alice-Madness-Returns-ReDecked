@@ -1,4 +1,4 @@
-﻿#include "Common.hpp"
+#include "Common.hpp"
 
 #include "MFortress/Patches_EA.hpp"
 #include "MFortress/Patches_Steam.hpp"
@@ -91,6 +91,7 @@ static void Init()
 
 	// Input
 	ApplyUseSDLControllerInput();
+	AliceMod::Apply();
 
 	// Graphics
 	ApplyImprovedTextureStreaming();

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define MINI_CASE_SENSITIVE
 #define _USE_MATH_DEFINES
@@ -40,3 +40,4 @@
 #include "Addresses.hpp"
 
 #include "AchievementOverlay.hpp"
+#include "AliceMod/AliceMod.hpp"

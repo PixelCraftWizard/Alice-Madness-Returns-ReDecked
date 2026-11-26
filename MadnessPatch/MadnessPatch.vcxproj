@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -169,6 +169,7 @@
     <ClCompile Include="..\src\MainLoop\BlackBarGuard.cpp" />
     <ClCompile Include="..\src\MainLoop\MenuMouseCursor.cpp" />
     <ClCompile Include="..\src\dllmain.cpp" />
+    <ClCompile Include="..\src\AliceMod\AliceMod.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="MadnessPatch.ini">
@@ -178,6 +179,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\include\AchievementOverlay.hpp" />
+    <ClInclude Include="..\src\AliceMod\AliceMod.hpp" />
     <ClInclude Include="..\include\Controller.hpp" />
     <ClInclude Include="..\include\CrashHandler.hpp" />
     <ClInclude Include="..\include\FixIniBindings.hpp" />

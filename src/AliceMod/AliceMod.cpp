@@ -1,0 +1,986 @@
+// AliceMod: features from our Xbox 360 port, brought to the PC version as a MadnessPatch module.
+// The logic, constants and look follow the port (alice_fov.cpp, alice_unlock_fx.cpp, the alice_aim_controls block of
+// alice_movie_skip.cpp and alice_pc_menu.cpp). Here they sit on MadnessPatch's own hook points: its XInputGetState /
+// XInputSetState path (SDL), its achievement toast, its ProcessEvent hook (camera update, viewport PostRender) and its
+// Canvas drawing helpers (AchievementOverlay), so the menu is drawn by the game like MadnessPatch's achievement list.
+#include "Common.hpp"
+#include "Features.hpp"
+#include "AliceMod.hpp"
+
+#include <chrono>
+#include <cstdarg>
+#include <thread>
+
+#pragma comment(lib, "winmm.lib")
+
+namespace AliceMod
+{
+	namespace
+	{
+		using AO_DrawCtx = AchievementOverlay::DrawCtx;
+		using AchievementOverlay::Srgb;
+
+		// ---- Settings ([AliceMod] in MadnessPatch.ini) -----------------------------------------------------------
+
+		struct Settings
+		{
+			double fov = 0.0;          // degrees added to the 70-degree play view, -20..40
+			double aim = 0.0;          // 0 Original, 1 Half-pull Full-pull, 2 Swap, 3 Trigger mode
+			double lockTime = 0.5;     // s, 0.2..1.5
+			double lockWindow = 0.25;  // s, 0.1..2.0
+			double sound = 1.0;        // unlock chime
+			double vibration = 1.0;    // unlock vibration
+		} g_cfg;
+
+		struct Key { const char* name; double* value; double lo, hi; };
+		const Key kKeys[] = {
+			{ "FieldOfView", &g_cfg.fov, -20, 40 },
+			{ "AimControls", &g_cfg.aim, 0, 3 },
+			{ "AimLockTime", &g_cfg.lockTime, 0.2, 1.5 },
+			{ "LockWindow", &g_cfg.lockWindow, 0.1, 2.0 },
+			{ "UnlockSound", &g_cfg.sound, 0, 1 },
+			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
+		};
+
+		void LoadSettings()
+		{
+			for (const Key& k : kKeys)
+				*k.value = std::clamp((double)IniHelper::ReadFloat("AliceMod", k.name, (float)*k.value), k.lo, k.hi);
+		}
+
+		void SaveSettings()
+		{
+			for (const Key& k : kKeys)
+			{
+				char buf[32];
+				const double v = *k.value;
+				if (v == floor(v)) snprintf(buf, sizeof(buf), "%d", (int)v);
+				else snprintf(buf, sizeof(buf), "%.2f", v);
+				IniHelper::iniReader["AliceMod"][k.name] = buf;
+			}
+			try { IniHelper::Save(); } catch (...) {}
+		}
+
+		// ---- Log (AliceMod.log next to the DLL) --------------------------------------------------------------------
+
+		FILE* g_log = nullptr;
+		std::mutex g_logMutex;
+
+		void Log(const char* fmt, ...)
+		{
+			if (!g_log) return;
+			SYSTEMTIME t;
+			GetLocalTime(&t);
+			std::lock_guard<std::mutex> lock(g_logMutex);
+			fprintf(g_log, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+			va_list ap;
+			va_start(ap, fmt);
+			vfprintf(g_log, fmt, ap);
+			va_end(ap);
+			fputc('\n', g_log);
+			fflush(g_log);
+		}
+
+		double Now()
+		{
+			using namespace std::chrono;
+			return duration<double>(steady_clock::now().time_since_epoch()).count();
+		}
+
+		std::atomic<double> g_lastPostRender{ 0.0 };
+		// PostRender stops during movies and loading screens.
+		bool MoviePlaying() { return Now() - g_lastPostRender.load() > 0.25; }
+
+		// ---- Rumble -------------------------------------------------------------------------------------------------
+
+		safetyhook::InlineHook g_xinputGet, g_xinputSet; // only when MadnessPatch's SDL input is off
+		std::atomic<double> g_rumbleUntil{ 0.0 };
+		thread_local bool t_ourRumble = false;
+
+		void SendRumble(uint16_t low, uint16_t high, uint32_t ms)
+		{
+			if (ControllerHelper::s_pGamepad)
+			{
+				SDL_RumbleGamepad(ControllerHelper::s_pGamepad, low, high, ms);
+				return;
+			}
+			XINPUT_VIBRATION v{ low, high };
+			t_ourRumble = true;
+			if (g_xinputSet) g_xinputSet.stdcall<DWORD>(0, &v);
+			else XInputSetState(0, &v);
+			t_ourRumble = false;
+		}
+
+		// ---- Unlock feedback (alice_unlock_fx.cpp) ---------------------------------------------------------------
+
+		constexpr int kRate = 48000;
+		constexpr double kNoteHz[3] = { 659.26, 987.77, 1318.51 }; // E5, B5, E6
+		constexpr double kNoteAt[3] = { 0.0, 0.11, 0.22 };
+
+		std::vector<float> Chime()
+		{
+			const int frames = int(kRate * 1.8);
+			std::vector<float> out(size_t(frames) * 2, 0.0f);
+			const double two_pi = 6.283185307179586;
+			for (int i = 0; i < frames; ++i)
+			{
+				const double t = double(i) / kRate;
+				double l = 0, r = 0;
+				for (int n = 0; n < 3; ++n)
+				{
+					const double u = t - kNoteAt[n];
+					if (u < 0) continue;
+					const double attack = std::min(1.0, u / 0.004);
+					const double f = kNoteHz[n];
+					const double v = attack * (std::sin(two_pi * f * u) * std::exp(-u * 3.0) +
+						0.35 * std::sin(two_pi * f * 2.0 * u) * std::exp(-u * 6.0) +
+						0.12 * std::sin(two_pi * f * 3.0 * u) * std::exp(-u * 10.0) +
+						0.06 * std::sin(two_pi * f * 4.2 * u) * std::exp(-u * 16.0));
+					const double pan = 0.3 + 0.2 * n;
+					l += v * (1.0 - pan) * 2.0;
+					r += v * pan * 2.0;
+				}
+				const double body = 0.3 * std::min(1.0, t / 0.01) * std::sin(two_pi * 329.63 * t) * std::exp(-t * 2.2);
+				out[size_t(i) * 2] = float(l + body);
+				out[size_t(i) * 2 + 1] = float(r + body);
+			}
+			float peak = 0;
+			for (const float s : out) peak = std::max(peak, std::fabs(s));
+			for (float& s : out) s *= 0.45f / peak;
+			return out;
+		}
+
+		// The chime as a 16-bit PCM WAV in memory, played with PlaySound (winmm works under Proton).
+		const std::vector<uint8_t>& ChimeWav()
+		{
+			static const std::vector<uint8_t> wav = [] {
+				const std::vector<float> s = Chime();
+				const uint32_t data = uint32_t(s.size() * 2), riff = 36 + data, fmtLen = 16, rate = kRate, bps = rate * 4;
+				const uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
+				std::vector<uint8_t> w;
+				auto put = [&](const void* p, size_t n) { w.insert(w.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+				put("RIFF", 4); put(&riff, 4); put("WAVEfmt ", 8); put(&fmtLen, 4); put(&pcm, 2); put(&ch, 2);
+				put(&rate, 4); put(&bps, 4); put(&align, 2); put(&bits, 2); put("data", 4); put(&data, 4);
+				for (const float v : s)
+				{
+					const int16_t q = int16_t(std::lround(v * 32767.0f));
+					put(&q, 2);
+				}
+				return w;
+			}();
+			return wav;
+		}
+
+		// Two firm taps on the first notes, then a full pulse on the last that fades out (0.82 s).
+		void VibrationPattern()
+		{
+			const double start = Now();
+			auto at = [&](double s) {
+				const double wait = start + s - Now();
+				if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+			};
+			g_rumbleUntil = start + 0.9; // the game's per-frame rumble writes would replace the pattern
+			at(kNoteAt[0]);
+			SendRumble(0xFFFF, 0xFFFF, 90);
+			at(kNoteAt[1]);
+			SendRumble(0xFFFF, 0xFFFF, 90);
+			at(kNoteAt[2]);
+			for (int step = 0; step < 12; ++step)
+			{
+				const double k = 1.0 - step / 12.0;
+				SendRumble(uint16_t(0xFFFF * k), uint16_t(0xFFFF * k), 70);
+				at(kNoteAt[2] + 0.05 * (step + 1));
+			}
+			SendRumble(0, 0, 0);
+		}
+
+		void PlayFeedback(const char* why)
+		{
+			const bool sound = g_cfg.sound != 0, vibe = g_cfg.vibration != 0;
+			Log("[unlock] %s: chime %s, vibration %s (%s)", why, sound ? "on" : "off", vibe ? "on" : "off",
+				ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
+			if (sound)
+				PlaySoundW(reinterpret_cast<LPCWSTR>(ChimeWav().data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+			if (vibe)
+				std::thread(VibrationPattern).detach();
+		}
+
+		// ---- FOV (alice_fov.cpp) -------------------------------------------------------------------------------------
+
+		UFunction* g_updateCam = nullptr;
+		void* g_fovCam = nullptr;
+		float g_fovWritten = 0.0f, g_fovOriginal = 0.0f;
+		int g_fovLogs = 0;
+		float g_fovLogged = -1.0f;
+
+		float ScaledFov(float fov)
+		{
+			constexpr double kNormal = 70.0, kHalfRad = 3.14159265358979323846 / 360.0;
+			const double extra = std::clamp(g_cfg.fov, -20.0, 40.0);
+			if (extra == 0.0 || !(fov > 1.0f && fov < 179.0f))
+				return fov;
+			const double k = std::tan((kNormal + extra) * kHalfRad) / std::tan(kNormal * kHalfRad);
+			return (float)std::min(std::atan(k * std::tan(fov * kHalfRad)) / kHalfRad, 170.0);
+		}
+
+		// ---- Aim controls (alice_aim_controls) ----------------------------------------------------------------------
+
+		constexpr WORD kRS = XINPUT_GAMEPAD_RIGHT_THUMB, kLS = XINPUT_GAMEPAD_LEFT_THUMB;
+		constexpr int kPress = 40, kRelease = 20, kFull = 235;
+		constexpr double kDecide = 0.060, kTap = 0.060;
+
+		enum class Pull { Idle, Deciding, Half, Full };
+
+		struct Aim
+		{
+			bool aiming = false, lockOn = false, rsWas = false;
+			bool tapActive = false, quitActive = false;
+			double tapUntil = 0, quit0Until = 0, quit1Until = 0;
+			Pull pull = Pull::Idle;
+			double pullSince = 0, windowUntil = 0;
+			bool aimLocked = false, windowOpen = false;
+			int peak = 0;
+			bool ltAims = false, m3Down = false;
+		} g_aim;
+
+		void AimFilter(XINPUT_GAMEPAD& g, double now)
+		{
+			Aim& a = g_aim;
+			const int mode = (int)g_cfg.aim;
+			const int lt = g.bLeftTrigger;
+			const WORD held = g.wButtons;
+			const bool rsDown = (held & (kRS | kLS)) == kRS; // not L3+R3 (the menu chord)
+			const bool rsPress = rsDown && !a.rsWas;
+			a.rsWas = rsDown;
+			auto logPull = [&](const char* what) { Log("[trigger] %s (LT %d, peak %d)", what, lt, a.peak); };
+
+			if (mode == 2 && rsPress)
+			{
+				a.lockOn = !a.lockOn;
+				Log("[trigger] RS click: lock-on %s", a.lockOn ? "on" : "off");
+			}
+			if (mode != 2) a.lockOn = false;
+			if (mode == 3 && rsPress)
+			{
+				a.ltAims = !a.ltAims;
+				Log("[trigger] trigger mode: LT now %s (LT %d)", a.ltAims ? "Pepper Grinder" : "targeting", lt);
+			}
+			if (mode != 3) a.ltAims = false;
+
+			if (mode == 1)
+			{
+				const double lockTime = std::clamp(g_cfg.lockTime, 0.1, 3.0);
+				const double window = std::clamp(g_cfg.lockWindow, 0.05, 2.0);
+				if (a.pull != Pull::Idle) a.peak = std::max(a.peak, lt);
+				switch (a.pull)
+				{
+				case Pull::Idle:
+					if (a.windowOpen && now >= a.windowUntil)
+					{
+						a.windowOpen = false;
+						logPull("lock window closed, lock reset");
+					}
+					if (lt >= kPress)
+					{
+						a.peak = lt;
+						a.pullSince = now;
+						if (a.windowOpen)
+						{
+							a.windowOpen = false;
+							a.pull = Pull::Half;
+							a.aimLocked = true;
+							logPull("Pepper Grinder, locked (lock window)");
+						}
+						else a.pull = Pull::Deciding;
+					}
+					break;
+				case Pull::Deciding:
+					if (lt >= kFull) { a.pull = Pull::Full; logPull("targeting (full pull from rest)"); }
+					else if (lt < kRelease) { a.pull = Pull::Idle; logPull("tap, too short to aim"); }
+					else if (now - a.pullSince >= kDecide)
+					{
+						a.pull = Pull::Half;
+						a.aimLocked = false;
+						a.pullSince = now;
+						logPull("Pepper Grinder");
+					}
+					break;
+				case Pull::Half:
+					if (lt < kRelease)
+					{
+						a.pull = Pull::Idle;
+						if (a.aimLocked)
+						{
+							a.windowOpen = true;
+							a.windowUntil = now + window;
+							logPull("Pepper Grinder off; lock window open");
+						}
+						else logPull("Pepper Grinder off");
+					}
+					else if (!a.aimLocked && now - a.pullSince >= lockTime)
+					{
+						a.aimLocked = true;
+						logPull("Pepper Grinder locked (a full pull stays aiming)");
+					}
+					else if (!a.aimLocked && lt >= kFull)
+					{
+						a.pull = Pull::Full;
+						logPull("targeting (full pull before the lock)");
+					}
+					break;
+				case Pull::Full:
+					if (lt < kRelease) { a.pull = Pull::Idle; logPull("targeting off"); }
+					break;
+				}
+			}
+			else
+			{
+				a.pull = Pull::Idle;
+				a.windowOpen = a.aimLocked = false;
+			}
+
+			a.m3Down = lt >= kPress ? true : lt < kRelease ? false : a.m3Down;
+			const bool enter = mode == 1 ? a.pull == Pull::Half : mode == 2 ? lt >= 64 : mode == 3 && a.ltAims && a.m3Down;
+			const bool leave = mode == 1 ? a.pull != Pull::Half : mode == 2 ? lt < 32 : !enter;
+
+			if (a.tapActive || a.quitActive)
+			{
+				if (a.tapActive && now >= a.tapUntil) a.tapActive = false;
+				if (a.quitActive && now >= a.quit1Until) a.quitActive = false;
+			}
+			else if (!a.aiming && enter && !MoviePlaying())
+			{
+				a.aiming = true;
+				a.tapActive = true;
+				a.tapUntil = now + kTap;
+				Log("[trigger] aim controls %d: aim (RS click in)", mode);
+			}
+			else if (a.aiming && (leave || mode == 0))
+			{
+				a.aiming = false;
+				if (mode != 2)
+				{
+					a.tapActive = true; // EnterFPSByRS toggles: a second click leaves aim
+					a.tapUntil = now + kTap;
+				}
+				else
+				{
+					a.quitActive = true; // LT off then on: a fresh press fires QuitFPS
+					a.quit0Until = now + kTap;
+					a.quit1Until = now + 2 * kTap;
+				}
+				Log("[trigger] aim controls %d: aim off (%s)", mode, mode != 2 ? "RS click out" : "LT re-press");
+			}
+
+			// The buttons the game gets: the real RS click hidden in Swap and Trigger mode, our taps added.
+			WORD out = held;
+			if (mode == 2 || mode == 3) out &= ~kRS;
+			if (a.tapActive) out |= kRS;
+			g.wButtons = out;
+
+			const bool m1Hidden = a.pull == Pull::Deciding || a.pull == Pull::Half;
+			int ltOut = a.quitActive ? (now < a.quit0Until ? 0 : 255)
+				: a.lockOn ? 255
+				: mode == 2 ? 0
+				: mode == 1 && m1Hidden ? 0
+				: mode == 3 && a.ltAims ? 0
+				: lt;
+			g.bLeftTrigger = (BYTE)ltOut;
+		}
+
+		// ---- The PC Settings menu -----------------------------------------------------------------------------------
+
+		enum class Kind { Header, Slider, Choice, Toggle, Action };
+
+		struct Item
+		{
+			Kind kind;
+			const wchar_t* label;
+			double* value = nullptr;
+			const wchar_t* help = L"";
+			double lo = 0, hi = 0, step = 0;
+			const wchar_t* fmt = L"";
+			std::vector<const wchar_t*> choices = {};
+		};
+
+		const std::vector<Item>& Items()
+		{
+			static const std::vector<Item> items = {
+				{ Kind::Header, L"Display" },
+				{ Kind::Slider, L"Field of view", &g_cfg.fov,
+				  L"Widens or narrows the camera. 0 is the game's own view; zoomed shots keep their framing.",
+				  -20, 40, 1, L"%.0f deg" },
+				{ Kind::Header, L"Controls" },
+				{ Kind::Choice, L"Aim controls", &g_cfg.aim,
+				  L"Original: the game's own. Half-pull Full-pull: pull LT partway to aim the Pepper Grinder; pull it all the way "
+				  L"in one go to target; once you have aimed for the lock time, a full pull keeps aiming. Swap: hold LT to aim, "
+				  L"let go to stop; click the right stick to lock on, click again to let go. Trigger mode: click the right stick "
+				  L"to switch LT between targeting and the Pepper Grinder.",
+				  0, 3, 1, L"", { L"Original", L"Half-pull Full-pull", L"Swap", L"Trigger mode" } },
+				{ Kind::Slider, L"Aim lock time", &g_cfg.lockTime,
+				  L"Half-pull Full-pull: how long you aim the Pepper Grinder before a full pull keeps aiming instead of "
+				  L"switching to targeting.", 0.2, 1.5, 0.05, L"%.2f s" },
+				{ Kind::Slider, L"Lock window", &g_cfg.lockWindow,
+				  L"Half-pull Full-pull: after you let go of a locked aim, a new pull within this time aims again, still locked, "
+				  L"at any depth.", 0.1, 2.0, 0.05, L"%.2f s" },
+				{ Kind::Toggle, L"Unlock sound", &g_cfg.sound, L"A chime when you earn an achievement." },
+				{ Kind::Toggle, L"Unlock vibration", &g_cfg.vibration,
+				  L"A short controller pulse, timed to the chime, when you earn an achievement." },
+				{ Kind::Action, L"Test unlock feedback", nullptr,
+				  L"Plays the unlock chime and vibration now (whichever are on), without unlocking anything." },
+			};
+			return items;
+		}
+
+		std::atomic<bool> g_open{ false };
+		bool g_swallow = false;        // after closing: the game sees a neutral pad until everything is let go
+		bool g_chordWas = false;
+		size_t g_sel = 1;
+		float g_scroll = 0;
+		WORD g_menuPrev = 0;
+		bool g_dirPrev[4] = {};
+		double g_nextRepeat[4] = {};
+
+		void SetOpen(bool open, const char* how)
+		{
+			if (open == g_open) return;
+			g_open = open;
+			if (!open) g_swallow = true;
+			Log("[menu] PC Settings %s (%s)", open ? "opened" : "closed", how);
+		}
+
+		void Move(int dir)
+		{
+			const auto& it = Items();
+			size_t i = g_sel;
+			do { i = (i + it.size() + dir) % it.size(); } while (it[i].kind == Kind::Header);
+			g_sel = i;
+		}
+
+		void Change(const Item& item, int dir)
+		{
+			switch (item.kind)
+			{
+			case Kind::Slider:
+			{
+				double v = std::round((*item.value + dir * item.step) / item.step) * item.step;
+				*item.value = std::clamp(v, item.lo, item.hi);
+				break;
+			}
+			case Kind::Choice:
+			{
+				const int n = (int)item.choices.size();
+				*item.value = (double)(((int)*item.value + dir + n) % n);
+				break;
+			}
+			case Kind::Toggle:
+				*item.value = *item.value != 0 ? 0.0 : 1.0;
+				break;
+			case Kind::Action:
+				if (dir > 0) PlayFeedback("test from PC Settings");
+				return;
+			default:
+				return;
+			}
+			Log("[menu] %ls = %.2f", item.label, *item.value);
+			SaveSettings();
+		}
+
+		bool Repeat(int i, bool tapped, bool held, double now)
+		{
+			if (tapped) { g_nextRepeat[i] = now + 0.35; return true; }
+			if (!held) { g_nextRepeat[i] = 0; return false; }
+			if (g_nextRepeat[i] != 0 && now >= g_nextRepeat[i]) { g_nextRepeat[i] = now + 0.09; return true; }
+			return false;
+		}
+
+		void MenuPad(const XINPUT_GAMEPAD& g, double now)
+		{
+			const WORD b = g.wButtons;
+			const WORD pressed = b & ~g_menuPrev;
+			g_menuPrev = b;
+			const bool dir[4] = {
+				(b & XINPUT_GAMEPAD_DPAD_UP) || g.sThumbLY > 16000,
+				(b & XINPUT_GAMEPAD_DPAD_DOWN) || g.sThumbLY < -16000,
+				(b & XINPUT_GAMEPAD_DPAD_LEFT) || g.sThumbLX < -16000,
+				(b & XINPUT_GAMEPAD_DPAD_RIGHT) || g.sThumbLX > 16000,
+			};
+			bool fire[4];
+			for (int i = 0; i < 4; i++)
+			{
+				fire[i] = Repeat(i, dir[i] && !g_dirPrev[i], dir[i], now);
+				g_dirPrev[i] = dir[i];
+			}
+			if (fire[0]) Move(-1);
+			if (fire[1]) Move(1);
+			const Item& item = Items()[g_sel];
+			if (fire[2]) Change(item, -1);
+			if (fire[3]) Change(item, 1);
+			if (pressed & XINPUT_GAMEPAD_A) Change(item, 1);
+			if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) SetOpen(false, "B/Start");
+		}
+
+		// Keyboard: F1 toggles; while open the arrows, Enter/Space and Esc/Backspace drive it and the game gets nothing.
+		WNDPROC g_prevWndProc = nullptr;
+		HWND g_hWnd = nullptr;
+
+		LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+		{
+			if (msg == WM_KEYDOWN && wParam == VK_F1)
+			{
+				if (!(lParam & (1 << 30)) && (g_open || !AchievementOverlay::IsVisible()))
+					SetOpen(!g_open, "F1");
+				return 0;
+			}
+			if (msg == WM_KEYUP && wParam == VK_F1)
+				return 0;
+			if (g_open)
+			{
+				switch (msg)
+				{
+				case WM_KEYDOWN:
+				{
+					const Item& item = Items()[g_sel];
+					switch (wParam)
+					{
+					case VK_UP: Move(-1); break;
+					case VK_DOWN: Move(1); break;
+					case VK_LEFT: Change(item, -1); break;
+					case VK_RIGHT: Change(item, 1); break;
+					case VK_RETURN: case VK_SPACE: if (!(lParam & (1 << 30))) Change(item, 1); break;
+					case VK_ESCAPE: case VK_BACK: SetOpen(false, "keyboard"); break;
+					}
+					return 0;
+				}
+				case WM_MOUSEWHEEL:
+					Change(Items()[g_sel], GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1 : -1);
+					return 0;
+				case WM_SYSKEYDOWN:
+					if (wParam == VK_F4) break;
+					return 0;
+				case WM_CHAR: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+				case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK:
+					return 0;
+				default: break;
+				}
+			}
+			return CallWindowProc(g_prevWndProc, hWnd, msg, wParam, lParam);
+		}
+
+		void InstallWndProc()
+		{
+			if (g_prevWndProc) return;
+			HWND hWnd = nullptr;
+			EnumWindows(AchievementOverlay::FindGameWindowProc, reinterpret_cast<LPARAM>(&hWnd));
+			if (!hWnd) return;
+			g_hWnd = hWnd;
+			g_prevWndProc = reinterpret_cast<WNDPROC>(SetWindowLongPtr(hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&WndProc)));
+			Log("[menu] keyboard hook %s", g_prevWndProc ? "installed (F1)" : "failed");
+		}
+
+		// ---- Drawing (Canvas, through MadnessPatch's AchievementOverlay helpers) ------------------------------------
+
+		enum TexId { TDisc, TDiamond, TTri, TCount };
+		AchievementOverlay::Texture g_tex[TCount];
+		bool g_texBuilt = false;
+
+		void BuildTextures()
+		{
+			if (g_texBuilt) return;
+			g_texBuilt = true;
+			for (int id = 0; id < TCount; id++)
+			{
+				const int n = 64;
+				std::vector<uint8_t> px(size_t(n) * n * 4);
+				for (int y = 0; y < n; y++)
+					for (int x = 0; x < n; x++)
+					{
+						int hits = 0;
+						for (int sy = 0; sy < 4; sy++)
+							for (int sx = 0; sx < 4; sx++)
+							{
+								const float fx = (x + (sx + 0.5f) / 4) / n * 2 - 1, fy = (y + (sy + 0.5f) / 4) / n * 2 - 1;
+								bool in = false;
+								if (id == TDisc) in = fx * fx + fy * fy <= 0.94f;
+								else if (id == TDiamond) in = fabsf(fx) + fabsf(fy) <= 0.97f;
+								else in = fx >= -0.7f && fx <= 1.0f && fabsf(fy) <= (1.0f - fx) / 1.7f * 0.97f; // points right
+								hits += in;
+							}
+						uint8_t* o = &px[(size_t(y) * n + x) * 4];
+						o[0] = o[1] = o[2] = 255;
+						o[3] = uint8_t(hits * 255 / 16);
+					}
+				if (UTexture2D* t = AchievementOverlay::CreateEngineTexture(px, n, n, true, true))
+					g_tex[id] = { t, n, n };
+			}
+		}
+
+		FLinearColor Lin(int r, int g, int b, int a = 255) { return Srgb((uint8_t)r, (uint8_t)g, (uint8_t)b, a / 255.0f); }
+
+		void Shape(AO_DrawCtx& d, TexId id, float cx, float cy, float rx, float ry, const FLinearColor& c, bool mirror = false)
+		{
+			const auto& t = g_tex[id];
+			if (mirror) AchievementOverlay::DrawTex(d, t, cx - rx, cy - ry, rx * 2, ry * 2, (float)t.w, 0, -(float)t.w, (float)t.h, c);
+			else AchievementOverlay::DrawTex(d, t, cx - rx, cy - ry, rx * 2, ry * 2, c);
+		}
+
+		void Rect(AO_DrawCtx& d, float x0, float y0, float x1, float y1, const FLinearColor& c)
+		{
+			AchievementOverlay::FillRect(d, x0, y0, x1 - x0, y1 - y0, c);
+		}
+
+		void Frame(AO_DrawCtx& d, float x0, float y0, float x1, float y1, float t, const FLinearColor& c)
+		{
+			Rect(d, x0, y0, x1, y0 + t, c);
+			Rect(d, x0, y1 - t, x1, y1, c);
+			Rect(d, x0, y0, x0 + t, y1, c);
+			Rect(d, x1 - t, y0, x1, y1, c);
+		}
+
+		// A ragged red brush stroke behind the selected line, like the game's menus.
+		void BrushStroke(AO_DrawCtx& d, float ax, float ay, float bx, float by, float s)
+		{
+			const float h = by - ay;
+			const FLinearColor core = Lin(139, 16, 16, 235), edge = Lin(110, 10, 10, 170);
+			const float r = h * 0.38f;
+			Rect(d, ax + 10 * s + r, ay + h * 0.12f, bx - 10 * s - r, by - h * 0.12f, core);
+			Shape(d, TDisc, ax + 10 * s + r, ay + h * 0.5f, r, r, core);
+			Shape(d, TDisc, bx - 10 * s - r, ay + h * 0.5f, r, r, core);
+			const int blobs = std::max(6, int((bx - ax) / (26 * s)));
+			for (int i = 0; i <= blobs; ++i)
+			{
+				const float t = float(i) / float(blobs);
+				const float x = ax + 14 * s + t * (bx - ax - 28 * s);
+				const float wobble = std::sin(float(i) * 2.17f) * 0.18f + std::sin(float(i) * 5.3f) * 0.08f;
+				const float rr = h * (0.34f + std::fabs(wobble) * 0.25f);
+				Shape(d, TDisc, x, ay + h * (0.5f + wobble * 0.25f), rr, rr, edge);
+			}
+			for (int i = 0; i < 5; ++i)
+			{
+				const float k = float(i), rr = (3.5f - 0.5f * k) * s;
+				Shape(d, TDisc, ax + (2 + k * 3) * s, ay + h * (0.3f + 0.1f * k), rr, rr, edge);
+				Shape(d, TDisc, bx - (2 + k * 3) * s, ay + h * (0.7f - 0.1f * k), rr, rr, edge);
+			}
+		}
+
+		void Ornament(AO_DrawCtx& d, float x0, float x1, float y, float s, const FLinearColor& c)
+		{
+			const float cx = (x0 + x1) * 0.5f, t = std::max(1.0f, 1.2f * s);
+			Rect(d, x0, y - t * 0.5f, cx - 12 * s, y + t * 0.5f, c);
+			Rect(d, cx + 12 * s, y - t * 0.5f, x1, y + t * 0.5f, c);
+			Shape(d, TDiamond, cx, y, 5 * s, 5 * s, c);
+			Shape(d, TDiamond, cx - 18 * s, y, 2.5f * s, 2.5f * s, c);
+			Shape(d, TDiamond, cx + 18 * s, y, 2.5f * s, 2.5f * s, c);
+		}
+
+		void Triangle(AO_DrawCtx& d, float cx, float cy, float r, int dir, const FLinearColor& c)
+		{
+			Shape(d, TTri, cx, cy, r, r, c, dir < 0);
+		}
+
+		float g_unitH = 16.0f;
+		float TextW(AO_DrawCtx& d, const wchar_t* t, float px) { return AchievementOverlay::TextWidth(d, t, px / g_unitH); }
+		void Text(AO_DrawCtx& d, const wchar_t* t, float x, float y, float px, const FColor& c)
+		{
+			AchievementOverlay::DrawTextLine(d, t, x, y, px / g_unitH, c);
+		}
+
+		std::wstring ValueText(const Item& item)
+		{
+			wchar_t buf[64] = L"";
+			switch (item.kind)
+			{
+			case Kind::Slider: swprintf(buf, 64, item.fmt, *item.value); break;
+			case Kind::Choice: return item.choices[std::clamp((int)*item.value, 0, (int)item.choices.size() - 1)];
+			case Kind::Toggle: return *item.value != 0 ? L"On" : L"Off";
+			case Kind::Action: return L"Play";
+			default: break;
+			}
+			return buf;
+		}
+
+		void DrawMenu(UCanvas* canvas)
+		{
+			BuildTextures();
+			UFont* font = AchievementOverlay::PickFont();
+			if (!font || !canvas->DefaultTexture) return;
+
+			AO_DrawCtx d;
+			d.canvas = canvas;
+			d.white = canvas->DefaultTexture;
+			d.whiteU = (float)canvas->DefaultTexture->SizeX;
+			d.whiteV = (float)canvas->DefaultTexture->SizeY;
+
+			UFont* prevFont = canvas->Font;
+			FColor prevColor = canvas->DrawColor;
+			float pOX = canvas->OrgX, pOY = canvas->OrgY, pCX = canvas->ClipX, pCY = canvas->ClipY;
+			canvas->OrgX = canvas->OrgY = 0.0f;
+			canvas->ClipX = (float)canvas->SizeX * 4.0f;
+			canvas->ClipY = (float)canvas->SizeY * 4.0f;
+			AchievementOverlay::UseFont(d, font);
+			g_unitH = d.fontUnitHeight > 1.0f ? d.fontUnitHeight : 16.0f;
+
+			const float W = (float)canvas->SizeX, H = (float)canvas->SizeY;
+			const float s = std::min(W / 1280.0f, H / 800.0f);
+			const FLinearColor ink = Lin(42, 26, 18), inkSoft = Lin(92, 70, 52), blood = Lin(122, 14, 14);
+			const FColor cInk(42, 26, 18), cInkSoft(92, 70, 52), cBlood(122, 14, 14), cSel(244, 232, 210), cDim(120, 104, 86);
+			const FLinearColor sel = Lin(244, 232, 210);
+			const float titlePx = 44 * s, bodyPx = 25 * s, smallPx = 19 * s;
+
+			Rect(d, 0, 0, W, H, Lin(8, 4, 3, 190));
+
+			// The card: aged paper (a vertical gradient), ink border, an inner rule, diamonds at the corners.
+			const float w = 780 * s, h = 740 * s;
+			const float x0 = (W - w) * 0.5f, y0 = (H - h) * 0.5f, x1 = x0 + w, y1 = y0 + h;
+			const int strips = 48;
+			for (int i = 0; i < strips; i++)
+			{
+				const float t = (i + 0.5f) / strips;
+				const auto mix = [&](int a, int b) { return int(a + (b - a) * t + 0.5f); };
+				Rect(d, x0, y0 + h * i / strips, x1, y0 + h * (i + 1) / strips + 1, Lin(mix(232, 205), mix(216, 184), mix(182, 143)));
+			}
+			Frame(d, x0, y0, x1, y1, std::max(1.0f, 3.0f * s), ink);
+			const float in = 9 * s;
+			Frame(d, x0 + in, y0 + in, x1 - in, y1 - in, std::max(1.0f, 1.0f * s), inkSoft);
+			for (float cx : { x0 + in, x1 - in })
+				for (float cy : { y0 + in, y1 - in })
+					Shape(d, TDiamond, cx, cy, 6 * s, 6 * s, ink);
+
+			// Title.
+			const wchar_t* title = L"PC SETTINGS";
+			const float tw = TextW(d, title, titlePx), ty = y0 + 30 * s;
+			Text(d, title, (W - tw) * 0.5f, ty, titlePx, cBlood);
+			const float titleH = titlePx;
+			Ornament(d, x0 + 120 * s, x1 - 120 * s, ty + titleH + 12 * s, s, ink);
+
+			// The list, scrolling inside the card and following the selection.
+			const auto& items = Items();
+			const float left = x0 + 56 * s, right = x1 - 56 * s;
+			const float rowH = 32 * s, headerH = 30 * s;
+			const float listTop = ty + titleH + 34 * s, listBottom = y1 - 150 * s, viewH = listBottom - listTop;
+			float contentH = 0, selTop = 0, selBottom = 0;
+			for (size_t i = 0; i < items.size(); ++i)
+			{
+				const bool header = items[i].kind == Kind::Header;
+				if (header && i + 1 == g_sel) selTop = contentH;
+				if (i == g_sel)
+				{
+					if (i == 0 || items[i - 1].kind != Kind::Header) selTop = contentH;
+					selBottom = contentH + rowH;
+				}
+				contentH += header ? headerH : rowH;
+			}
+			if (selTop < g_scroll) g_scroll = selTop;
+			if (selBottom > g_scroll + viewH) g_scroll = selBottom - viewH;
+			g_scroll = std::clamp(g_scroll, 0.0f, std::max(0.0f, contentH - viewH));
+
+			d.clipTop = listTop;
+			d.clipBottom = listBottom;
+			float y = listTop - g_scroll;
+			for (size_t i = 0; i < items.size(); ++i)
+			{
+				const Item& item = items[i];
+				if (item.kind == Kind::Header)
+				{
+					y += 6 * s;
+					std::wstring caps = item.label;
+					for (auto& ch : caps) ch = (wchar_t)towupper(ch);
+					Text(d, caps.c_str(), left, y + 8 * s, smallPx, cInkSoft);
+					const float lx = left + TextW(d, caps.c_str(), smallPx) + 12 * s;
+					const float ly = y + 8 * s + smallPx * 0.55f;
+					Rect(d, lx, ly, right, ly + std::max(1.0f, s), inkSoft);
+					y += headerH - 6 * s;
+					continue;
+				}
+				const bool isSel = i == g_sel;
+				if (isSel) BrushStroke(d, left - 18 * s, y, right + 18 * s, y + rowH, s);
+				const FColor text = isSel ? cSel : cInk;
+				const float textY = y + (rowH - bodyPx) * 0.5f;
+				Text(d, item.label, left, textY, bodyPx, text);
+
+				const std::wstring value = ValueText(item);
+				const float vw = TextW(d, value.c_str(), bodyPx);
+				const float vx = right - vw;
+				const float my = y + rowH * 0.5f;
+				if (item.kind == Kind::Slider)
+				{
+					const float barW = 150 * s, bx1 = vx - 18 * s, bx0 = bx1 - barW;
+					const float t = (float)((*item.value - item.lo) / (item.hi - item.lo));
+					Rect(d, bx0, my - 0.75f * s, bx1, my + 0.75f * s + 0.5f, isSel ? sel : ink);
+					Shape(d, TDiamond, bx0 + t * barW, my, 6 * s, 6 * s, isSel ? sel : blood);
+				}
+				Text(d, value.c_str(), vx, textY, bodyPx, text);
+				if (isSel)
+				{
+					Triangle(d, right + 8 * s, my, 6 * s, 1, sel);
+					Triangle(d, item.kind == Kind::Slider ? vx - 186 * s : vx - 14 * s, my, 6 * s, -1, sel);
+				}
+				y += rowH;
+			}
+			d.clipTop = -1.0e9f;
+			d.clipBottom = 1.0e9f;
+			if (contentH > viewH)
+			{
+				const float sx = right + 30 * s, t0 = listTop + viewH * (g_scroll / contentH);
+				Rect(d, sx, listTop, sx + std::max(1.0f, s), listBottom, inkSoft);
+				Rect(d, sx - 2 * s, t0, sx + 2 * s, t0 + viewH * (viewH / contentH), ink);
+			}
+
+			// What the selected setting does, below the list.
+			Ornament(d, x0 + 120 * s, x1 - 120 * s, listBottom + 14 * s, s, inkSoft);
+			{
+				static AchievementOverlay::WrappedText wrap;
+				AchievementOverlay::WrapText(d, items[g_sel].help, right - left, smallPx / g_unitH, wrap);
+				float hy = listBottom + 28 * s;
+				for (const auto& line : wrap.lines)
+				{
+					Text(d, line.c_str(), left, hy, smallPx, cInk);
+					hy += smallPx * 1.15f;
+				}
+			}
+
+			// Prompts.
+			const float py = y1 - 34 * s;
+			float px = left;
+			auto prompt = [&](const wchar_t* letter, const FLinearColor& col, const wchar_t* label) {
+				Shape(d, TDisc, px + 11 * s, py, 11 * s, 11 * s, col);
+				const float lw = TextW(d, letter, smallPx * 0.8f);
+				Text(d, letter, px + 11 * s - lw * 0.5f, py - smallPx * 0.4f, smallPx * 0.8f, FColor(255, 255, 255));
+				Text(d, label, px + 28 * s, py - smallPx * 0.55f, smallPx, cInk);
+				px += 28 * s + TextW(d, label, smallPx) + 26 * s;
+			};
+			prompt(L"A", Lin(84, 160, 40), L"Change");
+			Triangle(d, px + 5 * s, py, 6 * s, -1, ink);
+			Triangle(d, px + 19 * s, py, 6 * s, 1, ink);
+			Text(d, L"Adjust", px + 32 * s, py - smallPx * 0.55f, smallPx, cInk);
+			px += 32 * s + TextW(d, L"Adjust", smallPx) + 26 * s;
+			prompt(L"B", Lin(196, 40, 32), L"Close");
+			const wchar_t* keys = L"F1 / L3+R3";
+			Text(d, keys, right - TextW(d, keys, smallPx * 0.85f), py - smallPx * 0.45f, smallPx * 0.85f, cInkSoft);
+
+			canvas->Font = prevFont;
+			canvas->DrawColor = prevColor;
+			canvas->OrgX = pOX; canvas->OrgY = pOY; canvas->ClipX = pCX; canvas->ClipY = pCY;
+		}
+
+		// ---- XInput hooks used only when MadnessPatch's SDL input is off ------------------------------------------
+
+		DWORD WINAPI XInputGetState_Own(DWORD index, XINPUT_STATE* state)
+		{
+			const DWORD r = g_xinputGet.stdcall<DWORD>(index, state);
+			if (index == 0) FilterPad(state, r == ERROR_SUCCESS);
+			return r;
+		}
+
+		DWORD WINAPI XInputSetState_Own(DWORD index, XINPUT_VIBRATION* v)
+		{
+			if (!t_ourRumble && BlockGameRumble()) return ERROR_SUCCESS;
+			return g_xinputSet.stdcall<DWORD>(index, v);
+		}
+	}
+
+	// ---- Public ---------------------------------------------------------------------------------------------------
+
+	void Apply()
+	{
+		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
+		LoadSettings();
+		AchievementOverlay::g_onToast = &OnUnlock;
+		Log("[alice] AliceMod loaded: FOV %+.0f, aim controls %d, lock time %.2f s, lock window %.2f s, unlock sound %d, "
+			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.aim, g_cfg.lockTime, g_cfg.lockWindow, (int)g_cfg.sound,
+			(int)g_cfg.vibration, (int)UseSDLControllerInput);
+		if (!UseSDLControllerInput)
+		{
+			g_xinputGet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputGetState", &XInputGetState_Own);
+			g_xinputSet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputSetState", &XInputSetState_Own);
+		}
+		std::thread([] { ChimeWav(); }).detach(); // synthesise the chime ahead of the first unlock
+	}
+
+	void Resolve()
+	{
+		g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
+		Log("[alice] camera update %s", g_updateCam ? "found" : "NOT found (no FOV change)");
+	}
+
+	bool IsMenuOpen() { return g_open; }
+
+	bool BlockGameRumble() { return Now() < g_rumbleUntil.load(); }
+
+	void OnUnlock(int achvId)
+	{
+		char why[32];
+		snprintf(why, sizeof(why), "achievement %d", achvId);
+		PlayFeedback(why);
+	}
+
+	void FilterPad(XINPUT_STATE* state, bool connected)
+	{
+		if (!state) return;
+		const double now = Now();
+		XINPUT_GAMEPAD& g = state->Gamepad;
+		if (!connected) { g = {}; return; }
+
+		// The menu stops drawing during movies and loading: close it so the pad is not blocked unseen.
+		if (g_open && MoviePlaying()) SetOpen(false, "no longer drawn");
+
+		const bool chord = (g.wButtons & (kLS | kRS)) == (kLS | kRS);
+		if (chord && !g_chordWas && (g_open || !AchievementOverlay::IsVisible()))
+		{
+			SetOpen(!g_open, "L3+R3");
+			if (g_open)
+			{
+				g_menuPrev = g.wButtons; // the chord is not a press in the menu
+				for (bool& b : g_dirPrev) b = true;
+			}
+		}
+		g_chordWas = chord;
+
+		if (g_open)
+		{
+			MenuPad(g, now);
+			g = {};
+			return;
+		}
+		if (g_swallow)
+		{
+			if (g.wButtons == 0 && g.bLeftTrigger < kRelease && g.bRightTrigger < kRelease) g_swallow = false;
+			else { g = {}; return; }
+		}
+		AimFilter(g, now);
+	}
+
+	void BeforeEvent(void* object, UFunction* function)
+	{
+		if (!g_updateCam || function != g_updateCam || !object) return;
+		// If the camera script blends from last frame's value, give it back the unscaled one.
+		ACamera* cam = (ACamera*)object;
+		if (cam == g_fovCam && cam->CameraCache.POV.FOV == g_fovWritten)
+			cam->CameraCache.POV.FOV = g_fovOriginal;
+	}
+
+	void AfterEvent(void* object, UFunction* function)
+	{
+		if (!g_updateCam || function != g_updateCam || !object) return;
+		ACamera* cam = (ACamera*)object;
+		const float fov = cam->CameraCache.POV.FOV;
+		if (g_fovLogs < 40 && fabsf(fov - g_fovLogged) >= 2.0f)
+		{
+			g_fovLogs++;
+			g_fovLogged = fov;
+			Log("[fov] game %.1f -> %.1f (setting %+.0f)", fov, ScaledFov(fov), g_cfg.fov);
+		}
+		g_fovCam = cam;
+		g_fovOriginal = fov;
+		g_fovWritten = ScaledFov(fov);
+		cam->CameraCache.POV.FOV = g_fovWritten;
+	}
+
+	void OnPostRender(UCanvas* canvas)
+	{
+		g_lastPostRender = Now();
+		if (!canvas || canvas->SizeX <= 0 || canvas->SizeY <= 0) return;
+		InstallWndProc();
+		if (g_open) DrawMenu(canvas);
+	}
+}

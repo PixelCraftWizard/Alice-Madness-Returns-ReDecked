@@ -31,6 +31,8 @@ static DWORD WINAPI XInputGetState_Hook(DWORD dwUserIndex, XINPUT_STATE* pState)
 		}
 	}
 
+	AliceMod::FilterPad(pState, result == ERROR_SUCCESS);
+
 	return result;
 }
 
@@ -43,6 +45,7 @@ static DWORD WINAPI XInputSetState_Hook(DWORD dwUserIndex, XINPUT_VIBRATION* pVi
 	}
 
 	if (dwUserIndex != 0) return ERROR_DEVICE_NOT_CONNECTED;
+	if (AliceMod::BlockGameRumble()) return ERROR_SUCCESS; // the unlock pattern is playing
 
 	s_inHook = true;
 	DWORD result = ControllerHelper::SetVibration(pVibration);

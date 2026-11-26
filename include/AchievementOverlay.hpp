@@ -154,9 +154,13 @@ namespace AchievementOverlay
         return true;
     }
 
+    inline void (*g_onToast)(int achvId) = nullptr; // AliceMod: unlock chime and vibration
+
     // Queue an unlock toast
     inline void PushToast(int achvId)
     {
+        if (g_onToast) g_onToast(achvId);
+
         ToastItem it{};
         it.achvId = achvId;
         it.start = GetTickCount64();
