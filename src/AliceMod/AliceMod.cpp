@@ -1148,6 +1148,45 @@ namespace AliceMod
 
 	// ---- Public ---------------------------------------------------------------------------------------------------
 
+	// Launch screen: from window creation to the first Present the game draws nothing, and under Proton/gamescope
+	// the bare window shows white. Until that first frame, keep every window of the process filled black.
+	void BlackUntilFirstFrame()
+	{
+		std::thread([] {
+			const ULONGLONG t0 = GetTickCount64();
+			ULONGLONG shown = 0;
+			while (!Probe::Presented() && GetTickCount64() - t0 < 120000)
+			{
+				EnumWindows([](HWND w, LPARAM shownPtr) -> BOOL {
+					DWORD pid = 0;
+					GetWindowThreadProcessId(w, &pid);
+					if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
+					auto& first = *(ULONGLONG*)shownPtr;
+					if (!first)
+					{
+						first = GetTickCount64();
+						LogF("[launch] game window visible, painting it black until the first frame");
+					}
+					HBRUSH black = (HBRUSH)GetStockObject(BLACK_BRUSH);
+					if ((HBRUSH)GetClassLongPtrW(w, GCLP_HBRBACKGROUND) != black)
+						SetClassLongPtrW(w, GCLP_HBRBACKGROUND, (LONG_PTR)black);
+					if (HDC dc = GetDC(w))
+					{
+						RECT r;
+						GetClientRect(w, &r);
+						FillRect(dc, &r, black);
+						ReleaseDC(w, dc);
+					}
+					return TRUE;
+				}, (LPARAM)&shown);
+				Sleep(8);
+			}
+			LogF("[launch] first frame %.1f s after start%s", (GetTickCount64() - t0) / 1000.0,
+				shown ? "" : " (no window was visible before it)");
+			if (shown) LogF("[launch] window was black-filled for %.1f s", (GetTickCount64() - shown) / 1000.0);
+		}).detach();
+	}
+
 	void Apply()
 	{
 		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
@@ -1163,6 +1202,7 @@ namespace AliceMod
 		}
 		std::thread([] { ChimeWav(); }).detach(); // synthesise the chime ahead of the first unlock
 		if (g_cfg.probe != 0) Probe::Start();
+		BlackUntilFirstFrame();
 	}
 
 	void Resolve()

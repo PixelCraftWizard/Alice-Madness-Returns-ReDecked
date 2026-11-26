@@ -45,5 +45,6 @@ namespace AliceMod
 		void GameFrame();   // engine tick
 		void RenderFrame(); // after Present
 		void MovieFrame();  // a Bink frame drawn
+		bool Presented();   // the first Present has happened
 	}
 }

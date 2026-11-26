@@ -20,9 +20,17 @@ pids=()
 for f in $SOURCES; do
   o="$OUT/obj/$(echo "$f" | tr '/' '_').obj"
   OBJS+=("$o")
-  if [ ! -f "$o" ] || [ "$SRC/$f" -nt "$o" ] || [ -n "${REBUILD:-}" ]; then
+  # Rebuild when the source or any header it included last time (from its .d file) is newer than the object
+  stale=
+  if [ ! -f "$o" ] || [ ! -f "$o.d" ] || [ -n "${REBUILD:-}" ]; then stale=1
+  else
+    while read -r dep; do
+      if [ "$dep" -nt "$o" ]; then stale=1; break; fi
+    done < <(sed -e 's/^[^:]*://' -e 's/\\$//' "$o.d" | tr ' ' '\n' | grep -v '^$')
+  fi
+  if [ -n "$stale" ]; then
     lang=(); [[ $f == *.c ]] && lang=(/TC /std:c11)
-    "$LLVM/clang-cl" "${FLAGS[@]}" "${lang[@]}" /c "$SRC/$f" /Fo"$o" &
+    "$LLVM/clang-cl" "${FLAGS[@]}" "${lang[@]}" /clang:-MD /clang:-MF"$o.d" /c "$SRC/$f" /Fo"$o" &
     pids+=($!)
     if [ ${#pids[@]} -ge 4 ]; then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
   fi

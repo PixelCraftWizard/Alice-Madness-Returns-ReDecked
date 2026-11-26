@@ -42,6 +42,12 @@ namespace AliceMod::Probe
 		std::atomic<double> g_movieAt{ 0.0 };
 		std::atomic<bool> g_running{ false };
 		std::atomic<int> g_episodes{ 0 };
+		// Short hitches (between Presents), summed per second by the watchdog: [dip] lines
+		std::atomic<int> g_frames{ 0 }, g_hitches{ 0 };
+		std::atomic<double> g_worst{ 0.0 };
+		std::atomic<int> g_dipLines{ 0 };
+		constexpr double kHitch = 0.025;   // a frame over 25 ms (more than two 90 Hz refreshes)
+		constexpr int kMaxDipLines = 3000;
 		constexpr int kMaxEpisodes = 600;
 
 		// ---- Modules: executable ranges, for telling return addresses from data -----------------------------------
@@ -257,7 +263,7 @@ namespace AliceMod::Probe
 			double nextRefresh = Now() + 5.0;
 			bool inEp = false;
 			Episode ep;
-			double nextSample = 0;
+			double nextSample = 0, nextDip = Now() + 1.0;
 			while (g_running.load())
 			{
 				Sleep(5);
@@ -267,6 +273,16 @@ namespace AliceMod::Probe
 				const bool gameStuck = now - gameAt > 0.050;
 				const bool renderStuck = now - renderAt > 0.100;
 				const bool stalled = gameStuck || renderStuck;
+
+				if (now >= nextDip)
+				{
+					nextDip = now + 1.0;
+					const int frames = g_frames.exchange(0), hitches = g_hitches.exchange(0);
+					const double worst = g_worst.exchange(0.0);
+					if (hitches > 0 && !inEp && g_dipLines.fetch_add(1) < kMaxDipLines)
+						LogF("[dip] %d frames, %d over 25 ms, worst %.0f ms%s", frames, hitches, worst * 1000,
+							now - g_movieAt.load() < 1.0 ? ", movie on screen" : "");
+				}
 
 				if (!inEp)
 				{
@@ -318,11 +334,28 @@ namespace AliceMod::Probe
 	void Start()
 	{
 		if (g_running.exchange(true)) return;
-		LogF("[stall] stutter probe on: logs game frames over 50 ms and render gaps over 100 ms");
+		LogF("[stall] stutter probe on: logs game frames over 50 ms, render gaps over 100 ms, and [dip] seconds with frames over 25 ms");
 		std::thread(Watchdog).detach();
 	}
 
 	void GameFrame() { if (g_running.load()) BeatNow(g_game); }
-	void RenderFrame() { if (g_running.load()) BeatNow(g_render); }
+	std::atomic<bool> g_presented{ false };
+	bool Presented() { return g_presented.load(); }
+
+	void RenderFrame()
+	{
+		g_presented = true;
+		if (!g_running.load()) return;
+		const double prev = g_render.at.load();
+		BeatNow(g_render);
+		if (!prev) return;
+		const double dt = g_render.at.load() - prev;
+		g_frames++;
+		if (dt > kHitch)
+		{
+			g_hitches++;
+			if (dt > g_worst.load()) g_worst = dt;
+		}
+	}
 	void MovieFrame() { g_movieAt = Now(); }
 }

@@ -12,7 +12,7 @@ static void OnRegisterGameWindowClass(safetyhook::Context& ctx)
 {
 	WNDCLASSEXW* windowClass = *reinterpret_cast<WNDCLASSEXW**>(ctx.esp);
 
-	if (windowClass->hbrBackground) return;
+	// AliceMod: always black, even when the game asked for its own brush (a white launch screen otherwise)
 
 	windowClass->hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
 }
