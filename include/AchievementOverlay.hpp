@@ -14,6 +14,9 @@
 #include <cwctype>
 #include "Common.hpp"
 #include "Features.hpp"
+#include <type_traits>
+
+namespace AliceMod { void LogF(const char* fmt, ...); }
 
 namespace AchievementOverlay
 {
@@ -1576,6 +1579,12 @@ namespace AchievementOverlay
         d = saved;
     }
 
+    // AliceMod: defined with the popups below
+    inline int GradeOf(int id);
+    inline const wchar_t* GradeName(int g);
+    inline int GamerscoreOf(int id);
+    inline void GradeCup(DrawCtx& d, float x, float y, float sz, int grade, float alpha);
+
     inline void DrawAchievementsWindow(DrawCtx& d, float deltaSeconds)
     {
         UCanvas* c = d.canvas;
@@ -1625,7 +1634,9 @@ namespace AchievementOverlay
         const float titleY = winY + 32.0f * s;
         const float ruleY = floorf(titleY + titleH + 10.0f * s);
         const float counterY = ruleY + 12.0f * s;
-        const float headerBottom = counterY + counterH + 14.0f * s;
+        // AliceMod: gamerscore and trophies earned, one line under the count
+        const float summaryY = floorf(counterY + counterH + 6.0f * s);
+        const float headerBottom = summaryY + smallH + 14.0f * s;
 
         // List region, between the header and the help line
         const float helpH = smallH + 28.0f * s;
@@ -1639,7 +1650,8 @@ namespace AchievementOverlay
         const float iconSize = 60.0f * s;
         const float badgeSize = 19.0f * s;
         const float textX = listX + iconSize + 20.0f * s;
-        const float textW = listR - badgeSize - 22.0f * s - textX;
+        const float valueW = 74.0f * s; // AliceMod: the row's gamerscore and trophy grade, left of the badge
+        const float textW = listR - badgeSize - 22.0f * s - valueW - textX;
         const float barGap = 9.0f * s;
         const float rowPad = 11.0f * s;
 
@@ -1769,6 +1781,25 @@ namespace AchievementOverlay
 
                 DrawBadge(d, listR - badgeSize * 0.5f, rowY + h * 0.5f, unlocked, reveal ? 1.0f : 0.6f);
 
+                // AliceMod: what the achievement is worth: gamerscore over its PlayStation trophy grade
+                {
+                    const float vx = listR - badgeSize - 16.0f * s - valueW;
+                    const float vcy = rowY + h * 0.5f;
+                    const float va = unlocked ? 1.0f : 0.45f;
+                    const int gsv = GamerscoreOf((int)i);
+                    wchar_t gsText[16];
+                    if (gsv > 0) swprintf_s(gsText, L"%dG", gsv); else wcscpy_s(gsText, L"-");
+                    const float gw = TextWidth(d, gsText, smallScale);
+                    DrawTextLine(d, gsText, floorf(vx + valueW - gw), floorf(vcy - smallH - 1.0f * s), smallScale,
+                        unlocked ? kNameColor : kTextHintColor);
+                    const float cup = floorf(smallH * 0.95f);
+                    const wchar_t* gname = GradeName(GradeOf((int)i));
+                    const float nw = TextWidth(d, gname, smallScale);
+                    GradeCup(d, floorf(vx + valueW - nw - cup - 4.0f * s), floorf(vcy + 2.0f * s), cup, GradeOf((int)i), va);
+                    DrawTextLine(d, gname, floorf(vx + valueW - nw), floorf(vcy + 1.0f * s), smallScale,
+                        unlocked ? kDescColor : kTextHintColor);
+                }
+
                 if (i + 1 < count)
                 {
                     DrawFadedRule(d, listX, rowY + h, listW, 1.0f * s, 160.0f * s, kRowRule);
@@ -1817,6 +1848,41 @@ namespace AchievementOverlay
         const float counterX = floorf(centerX - (uw + TextWidth(d, totalText, counterScale)) * 0.5f);
         DrawTextLine(d, unlockedText, counterX, counterY, counterScale, kRedTextColor);
         DrawTextLine(d, totalText, counterX + uw, counterY, counterScale, kTextMutedColor);
+
+        // AliceMod: "Gamerscore 120 / 900G   [cup] 0/1  [cup] 1/2  [cup] 3/12  [cup] 10/30", centred
+        {
+            int gsGot = 0, gsAll = 0, got[4] = {}, all[4] = {};
+            for (size_t i = 0; i < g_achievements.size(); i++)
+            {
+                const bool u = i < g_unlocked.size() && g_unlocked[i];
+                const int g = GradeOf((int)i), v = GamerscoreOf((int)i);
+                gsAll += v; all[g]++;
+                if (u) { gsGot += v; got[g]++; }
+            }
+            wchar_t gsLabel[24], gsNum[32], gradeText[4][16];
+            wcscpy_s(gsLabel, L"Gamerscore  ");
+            swprintf_s(gsNum, L"%d / %dG", gsGot, gsAll);
+            const float cup = floorf(smallH * 0.95f), cupGap = 5.0f * s, groupGap = 18.0f * s, partGap = 34.0f * s;
+            float total = TextWidth(d, gsLabel, smallScale) + TextWidth(d, gsNum, smallScale) + partGap;
+            static const int order[4] = { 3, 2, 1, 0 }; // platinum, gold, silver, bronze
+            for (int k = 0; k < 4; k++)
+            {
+                swprintf_s(gradeText[k], L"%d/%d", got[order[k]], all[order[k]]);
+                total += cup + cupGap + TextWidth(d, gradeText[k], smallScale) + (k < 3 ? groupGap : 0.0f);
+            }
+            float sx = floorf(centerX - total * 0.5f);
+            DrawTextLine(d, gsLabel, sx, summaryY, smallScale, kTextHintColor);
+            sx += TextWidth(d, gsLabel, smallScale);
+            DrawTextLine(d, gsNum, sx, summaryY, smallScale, kNameColor);
+            sx += TextWidth(d, gsNum, smallScale) + partGap;
+            for (int k = 0; k < 4; k++)
+            {
+                GradeCup(d, sx, floorf(summaryY + 1.0f * s), cup, order[k], 1.0f);
+                sx += cup + cupGap;
+                DrawTextLine(d, gradeText[k], sx, summaryY, smallScale, got[order[k]] ? kNameColor : kTextHintColor);
+                sx += TextWidth(d, gradeText[k], smallScale) + groupGap;
+            }
+        }
 
         // Help line, shrunk to fit narrow windows
         struct Hint
@@ -2118,6 +2184,8 @@ namespace AchievementOverlay
 
     inline float EaseOut(float k) { k = std::clamp(k, 0.0f, 1.0f); return 1.0f - (1.0f - k) * (1.0f - k); }
 
+#include "ToastArt.inl"
+
     inline void DrawStyledToast(DrawCtx& d, int style, float x, float y, float w, float h, float alpha, float t, int id,
                                 const std::wstring& name, const std::wstring& desc)
     {
@@ -2336,7 +2404,9 @@ namespace AchievementOverlay
             float bodyH = textH > iconSize ? textH : iconSize;
             float toastH = floorf(bodyH + pad * 2.0f);
             float cardW = toastW;
-            if (style != 0) ToastSize(d, style, name, cardW, toastH);
+            const Art::Popup* art = style != 0 ? Art::Get(s, style, id, name) : nullptr;
+            if (art) { cardW = (float)art->w; toastH = (float)art->h; }
+            else if (style != 0) ToastSize(d, style, name, cardW, toastH);
 
             float x = column == 0 ? edge : column == 1 ? floorf((dispW - cardW) * 0.5f) : floorf(dispW - edge - cardW);
 
@@ -2355,6 +2425,11 @@ namespace AchievementOverlay
             if (fromTop) slotTop += toastH + spacing;
             else slotBottom -= toastH + spacing;
 
+            if (art)
+            {
+                Art::Draw(d, *art, x, y, alpha, t);
+                continue;
+            }
             if (style != 0)
             {
                 DrawStyledToast(d, style, x, y, cardW, toastH, alpha, t, id, name, desc);

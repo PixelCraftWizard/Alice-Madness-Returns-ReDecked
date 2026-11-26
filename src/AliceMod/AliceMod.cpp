@@ -42,6 +42,7 @@ namespace AliceMod
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
+			double dxvkTexMem = 1024.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100), -1 = leave DXVK's default
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -60,7 +61,26 @@ namespace AliceMod
 			{ "AchievementPosition", &g_cfg.toastCorner, 0, 6 },
 			{ "Bloom", &g_cfg.bloom, 0, 100 },
 			{ "GameFOVInCutscenes", &g_cfg.cutsceneFov, 0, 1 },
+			{ "DXVKTextureMemory", &g_cfg.dxvkTexMem, -1, 3072 },
 		};
+
+		// DXVK pages managed texture memory in and out of 32-bit games' address space (d3d9.textureMemory, 100 MB by
+		// default) with MapViewOfFile/UnmapViewOfFile on the render thread. While the engine streams in textures that
+		// churn freezes the render thread, and the Bink movies are drawn there: the EA logo froze 795 ms on it, and it
+		// shows in the first level load. The exe is large-address-aware (4 GB under WoW64), so the budget is raised
+		// to 1 GB before d3d9 creates its device: textures map once and stay mapped. (An explicit budget, not 0, whose
+		// meaning is not pinned down across DXVK versions.) DXVK reads DXVK_CONFIG when Direct3DCreate9 runs.
+		void ConfigureDXVK()
+		{
+			if (g_cfg.dxvkTexMem < 0) { LogF("[dxvk] d3d9.textureMemory left at DXVK's default"); return; }
+			char opt[64];
+			snprintf(opt, sizeof(opt), "d3d9.textureMemory = %d", (int)g_cfg.dxvkTexMem);
+			char cur[1024] = "";
+			const DWORD n = GetEnvironmentVariableA("DXVK_CONFIG", cur, sizeof(cur));
+			std::string v = (n > 0 && n < sizeof(cur)) ? std::string(cur) + "; " + opt : std::string(opt);
+			SetEnvironmentVariableA("DXVK_CONFIG", v.c_str());
+			LogF("[dxvk] DXVK_CONFIG=\"%s\"%s", v.c_str(), GetModuleHandleW(L"d3d9.dll") ? " (d3d9.dll already loaded, applies at device creation)" : "");
+		}
 
 		void ApplyToastLook()
 		{
@@ -1283,6 +1303,7 @@ namespace AliceMod
 	{
 		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
 		LoadSettings();
+		ConfigureDXVK();
 		AchievementOverlay::g_onToast = &OnUnlock;
 		Log("[alice] AliceMod loaded: FOV %+.0f, aim controls %d, lock time %.2f s, lock window %.2f s, unlock sound %d, "
 			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.aim, g_cfg.lockTime, g_cfg.lockWindow, (int)g_cfg.sound,
