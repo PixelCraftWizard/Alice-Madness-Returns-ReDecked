@@ -29,9 +29,7 @@ namespace AliceMod
 		struct Settings
 		{
 			double fov = 0.0;          // degrees added to the 70-degree play view, -20..40
-			double aim = 0.0;          // 0 Original, 1 Half-pull Full-pull, 2 Swap, 3 Trigger mode, 4 Hold R3
-			double lockTime = 0.5;     // s, 0.2..1.5
-			double lockWindow = 0.25;  // s, 0.1..2.0
+			double holdR3 = 1.0;       // aim the Pepper Grinder only while R3 is held (for Steam Deck gyro)
 			double sound = 1.0;        // unlock chime
 			double vibration = 1.0;    // unlock vibration
 			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
@@ -49,9 +47,7 @@ namespace AliceMod
 		struct Key { const char* name; double* value; double lo, hi; };
 		const Key kKeys[] = {
 			{ "FieldOfView", &g_cfg.fov, -20, 40 },
-			{ "AimControls", &g_cfg.aim, 0, 4 },
-			{ "AimLockTime", &g_cfg.lockTime, 0.2, 1.5 },
-			{ "LockWindow", &g_cfg.lockWindow, 0.1, 2.0 },
+			{ "HoldR3ToAim", &g_cfg.holdR3, 0, 1 },
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
 			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
 			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
@@ -515,174 +511,87 @@ namespace AliceMod
 			return (float)std::min(std::atan(k * std::tan(fov * kHalfRad)) / kHalfRad, 170.0);
 		}
 
-		// ---- Aim controls (alice_aim_controls) ----------------------------------------------------------------------
+		// ---- Hold R3 to aim ---------------------------------------------------------------------------------------
+		// The game toggles the Pepper Grinder with a right-stick click (EnterFPSByRS). Holding R3 should mean "aiming",
+		// so the real R3 is hidden and the mod clicks for the player whenever the game's own aim flag
+		// (AlicePlayerController.bFirstPersonViewActive, sampled each frame in Tick) disagrees with the stick. Because it
+		// compares against what the game reports instead of counting its own clicks, a missed click, a dodge or a
+		// cutscene that drops aim cannot leave the two out of step: the next frame sees the mismatch and corrects it.
+		// If the flag never moves after our clicks (a different build), it falls back to counting clicks.
 
 		constexpr WORD kRS = XINPUT_GAMEPAD_RIGHT_THUMB, kLS = XINPUT_GAMEPAD_LEFT_THUMB;
-		constexpr int kPress = 40, kRelease = 20, kFull = 235;
-		constexpr double kDecide = 0.060, kTap = 0.060;
+		constexpr int kRelease = 20;
+		constexpr double kTapDown = 0.060, kTapGap = 0.060; // click held, then released, so the game sees two edges
+		constexpr double kConfirm = 0.600;                  // time the game gets to show the click in its flag
+		constexpr double kR3Settle = 0.040;                 // R3 alone this long before it counts (L3+R3 opens the menu)
+		constexpr int kMaxTries = 3;                        // clicks per R3 change before giving up (aim not allowed here)
 
-		enum class Pull { Idle, Deciding, Half, Full };
+		std::atomic<int> g_gameAiming{ -1 }; // -1 no player / front end, else bFirstPersonViewActive
 
-		struct Aim
+		struct HoldAim
 		{
-			bool aiming = false, lockOn = false, rsWas = false;
-			bool tapActive = false, quitActive = false;
-			double tapUntil = 0, quit0Until = 0, quit1Until = 0;
-			Pull pull = Pull::Idle;
-			double pullSince = 0, windowUntil = 0;
-			bool aimLocked = false, windowOpen = false;
-			int peak = 0;
-			bool ltAims = false, m3Down = false;
-		} g_aim;
+			enum class Tap { Idle, Down, Gap, Confirm } tap = Tap::Idle;
+			double tapUntil = 0, r3Since = 0;
+			bool want = false;        // R3 held (settled, not part of the menu chord)
+			bool believed = false;    // our count of the game's state (used only until the flag is trusted)
+			bool flagTrusted = false; // the game's flag followed one of our clicks
+			int flagAtTap = -1, tries = 0;
+		} g_hold;
 
-		void AimFilter(XINPUT_GAMEPAD& g, double now)
+		void HoldR3Filter(XINPUT_GAMEPAD& g, double now)
 		{
-			Aim& a = g_aim;
-			const int mode = (int)g_cfg.aim;
-			const int lt = g.bLeftTrigger;
+			HoldAim& h = g_hold;
 			const WORD held = g.wButtons;
-			const bool rsDown = (held & (kRS | kLS)) == kRS; // not L3+R3 (the menu chord)
-			const bool rsPress = rsDown && !a.rsWas;
-			a.rsWas = rsDown;
-			auto logPull = [&](const char* what) { Log("[trigger] %s (LT %d, peak %d)", what, lt, a.peak); };
+			g.wButtons = held & ~kRS; // the game never sees the real R3 while this is on
 
-			if (mode == 2 && rsPress)
-			{
-				a.lockOn = !a.lockOn;
-				Log("[trigger] RS click: lock-on %s", a.lockOn ? "on" : "off");
-			}
-			if (mode != 2) a.lockOn = false;
-			if (mode == 3 && rsPress)
-			{
-				a.ltAims = !a.ltAims;
-				Log("[trigger] trigger mode: LT now %s (LT %d)", a.ltAims ? "Pepper Grinder" : "targeting", lt);
-			}
-			if (mode != 3) a.ltAims = false;
+			// Desired state: R3 down without L3, for kR3Settle
+			const bool r3 = (held & (kRS | kLS)) == kRS;
+			if (!r3) h.r3Since = 0;
+			else if (h.r3Since == 0) h.r3Since = now;
+			const bool want = r3 && now - h.r3Since >= kR3Settle;
+			if (want != h.want) { h.want = want; h.tries = 0; }
 
-			if (mode == 1)
+			const int flag = g_gameAiming.load();
+			switch (h.tap)
 			{
-				const double lockTime = std::clamp(g_cfg.lockTime, 0.1, 3.0);
-				const double window = std::clamp(g_cfg.lockWindow, 0.05, 2.0);
-				if (a.pull != Pull::Idle) a.peak = std::max(a.peak, lt);
-				switch (a.pull)
+			case HoldAim::Tap::Down:
+				g.wButtons |= kRS;
+				if (now >= h.tapUntil) { h.tap = HoldAim::Tap::Gap; h.tapUntil = now + kTapGap; }
+				return;
+			case HoldAim::Tap::Gap:
+				if (now >= h.tapUntil) { h.tap = HoldAim::Tap::Confirm; h.tapUntil = now + kConfirm; }
+				return;
+			case HoldAim::Tap::Confirm:
+				if (flag >= 0 && h.flagAtTap >= 0 && flag != h.flagAtTap)
 				{
-				case Pull::Idle:
-					if (a.windowOpen && now >= a.windowUntil)
-					{
-						a.windowOpen = false;
-						logPull("lock window closed, lock reset");
-					}
-					if (lt >= kPress)
-					{
-						a.peak = lt;
-						a.pullSince = now;
-						if (a.windowOpen)
-						{
-							a.windowOpen = false;
-							a.pull = Pull::Half;
-							a.aimLocked = true;
-							logPull("Pepper Grinder, locked (lock window)");
-						}
-						else a.pull = Pull::Deciding;
-					}
-					break;
-				case Pull::Deciding:
-					if (lt >= kFull) { a.pull = Pull::Full; logPull("targeting (full pull from rest)"); }
-					else if (lt < kRelease) { a.pull = Pull::Idle; logPull("tap, too short to aim"); }
-					else if (now - a.pullSince >= kDecide)
-					{
-						a.pull = Pull::Half;
-						a.aimLocked = false;
-						a.pullSince = now;
-						logPull("Pepper Grinder");
-					}
-					break;
-				case Pull::Half:
-					if (lt < kRelease)
-					{
-						a.pull = Pull::Idle;
-						if (a.aimLocked)
-						{
-							a.windowOpen = true;
-							a.windowUntil = now + window;
-							logPull("Pepper Grinder off; lock window open");
-						}
-						else logPull("Pepper Grinder off");
-					}
-					else if (!a.aimLocked && now - a.pullSince >= lockTime)
-					{
-						a.aimLocked = true;
-						logPull("Pepper Grinder locked (a full pull stays aiming)");
-					}
-					else if (!a.aimLocked && lt >= kFull)
-					{
-						a.pull = Pull::Full;
-						logPull("targeting (full pull before the lock)");
-					}
-					break;
-				case Pull::Full:
-					if (lt < kRelease) { a.pull = Pull::Idle; logPull("targeting off"); }
-					break;
+					if (!h.flagTrusted) Log("[aim] game aim flag follows the clicks: closed loop on");
+					h.flagTrusted = true;
+					h.believed = flag != 0;
+					h.tap = HoldAim::Tap::Idle;
 				}
-			}
-			else
-			{
-				a.pull = Pull::Idle;
-				a.windowOpen = a.aimLocked = false;
-			}
-
-			a.m3Down = lt >= kPress ? true : lt < kRelease ? false : a.m3Down;
-			// Hold R3: aim while the right stick is held in (L3 alongside it doesn't count as letting go)
-			const bool r3Held = (held & kRS) != 0;
-			const bool enter = mode == 1 ? a.pull == Pull::Half : mode == 2 ? lt >= 64
-				: mode == 3 ? a.ltAims && a.m3Down : mode == 4 && r3Held;
-			const bool leave = mode == 1 ? a.pull != Pull::Half : mode == 2 ? lt < 32 : !enter;
-
-			if (a.tapActive || a.quitActive)
-			{
-				if (a.tapActive && now >= a.tapUntil) a.tapActive = false;
-				if (a.quitActive && now >= a.quit1Until) a.quitActive = false;
-			}
-			else if (!a.aiming && enter && !MoviePlaying())
-			{
-				a.aiming = true;
-				a.tapActive = true;
-				a.tapUntil = now + kTap;
-				Log("[trigger] aim controls %d: aim (RS click in)", mode);
-			}
-			else if (a.aiming && (leave || mode == 0))
-			{
-				a.aiming = false;
-				if (mode != 2)
+				else if (now >= h.tapUntil)
 				{
-					a.tapActive = true; // EnterFPSByRS toggles: a second click leaves aim
-					a.tapUntil = now + kTap;
+					if (!h.flagTrusted) h.believed = !h.believed; // no flag to go by: count the click
+					h.tap = HoldAim::Tap::Idle;
 				}
-				else
-				{
-					a.quitActive = true; // LT off then on: a fresh press fires QuitFPS
-					a.quit0Until = now + kTap;
-					a.quit1Until = now + 2 * kTap;
-				}
-				Log("[trigger] aim controls %d: aim off (%s)", mode, mode == 4 ? "R3 let go, RS click out" : mode != 2 ? "RS click out" : "LT re-press");
+				else return;
+				break;
+			case HoldAim::Tap::Idle:
+				break;
 			}
 
-			// The buttons the game gets: the real RS click hidden in Swap and Trigger mode, our taps added.
-			WORD out = held;
-			if (mode == 2 || mode == 3 || mode == 4) out &= ~kRS;
-			if (a.tapActive) out |= kRS;
-			g.wButtons = out;
-
-			const bool m1Hidden = a.pull == Pull::Deciding || a.pull == Pull::Half;
-			int ltOut = a.quitActive ? (now < a.quit0Until ? 0 : 255)
-				: a.lockOn ? 255
-				: mode == 2 ? 0
-				: mode == 1 && m1Hidden ? 0
-				: mode == 3 && a.ltAims ? 0
-				: lt;
-			g.bLeftTrigger = (BYTE)ltOut;
+			if (flag < 0 || MoviePlaying()) { h.believed = false; return; } // no player, front end or movie: hands off
+			const bool aiming = h.flagTrusted ? flag != 0 : h.believed;
+			if (aiming == h.want || h.tries >= kMaxTries) return;
+			if (++h.tries == kMaxTries) Log("[aim] the game would not %s here after %d clicks; waiting for R3 to change",
+				h.want ? "aim" : "stop aiming", kMaxTries);
+			h.flagAtTap = flag;
+			h.tap = HoldAim::Tap::Down;
+			h.tapUntil = now + kTapDown;
+			g.wButtons |= kRS;
+			Log("[aim] R3 %s, game %s: click (%s)", h.want ? "held" : "let go", aiming ? "aiming" : "not aiming",
+				h.flagTrusted ? "game flag" : "counted");
 		}
-
 
 		// ---- Intro movies: one press skips one movie --------------------------------------------------------------
 
@@ -770,19 +679,11 @@ namespace AliceMod
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
 				{ Kind::Header, L"Controls" },
-				{ Kind::Choice, L"Aim controls", &g_cfg.aim,
-				  L"Original: the game's own. Half-pull Full-pull: pull LT partway to aim the Pepper Grinder; pull it all the way "
-				  L"in one go to target; once you have aimed for the lock time, a full pull keeps aiming. Swap: hold LT to aim, "
-				  L"let go to stop; click the right stick to lock on, click again to let go. Trigger mode: click the right stick "
-				  L"to switch LT between targeting and the Pepper Grinder. Hold R3: aim the Pepper Grinder only while you hold the "
-				  L"right stick in; let go to stop.",
-				  0, 4, 1, L"", { L"Original", L"Half-pull Full-pull", L"Swap", L"Trigger mode", L"Hold R3" } },
-				{ Kind::Slider, L"Aim lock time", &g_cfg.lockTime,
-				  L"Half-pull Full-pull: how long you aim the Pepper Grinder before a full pull keeps aiming instead of "
-				  L"switching to targeting.", 0.2, 1.5, 0.05, L"%.2f s" },
-				{ Kind::Slider, L"Lock window", &g_cfg.lockWindow,
-				  L"Half-pull Full-pull: after you let go of a locked aim, a new pull within this time aims again, still locked, "
-				  L"at any depth.", 0.1, 2.0, 0.05, L"%.2f s" },
+				{ Kind::Toggle, L"Hold R3 to aim", &g_cfg.holdR3,
+				  L"Made so the game plays well with the Steam Deck's gyro. Hold the right stick in to aim the Pepper "
+				  L"Grinder and let go to stop, so a Steam Input gyro set to work while R3 is held turns on exactly when you "
+				  L"aim. The mod checks the game's own aim state every frame, so aiming always matches the stick. "
+				  L"LT targeting is unchanged. Off: the game's own click-to-toggle." },
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
 				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
@@ -1356,8 +1257,8 @@ namespace AliceMod
 		ConfigureDXVK();
 		DisableAmp();
 		AchievementOverlay::g_onToast = &OnUnlock;
-		Log("[alice] AliceMod loaded: FOV %+.0f, aim controls %d, lock time %.2f s, lock window %.2f s, unlock sound %d, "
-			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.aim, g_cfg.lockTime, g_cfg.lockWindow, (int)g_cfg.sound,
+		Log("[alice] AliceMod loaded: FOV %+.0f, hold R3 to aim %d, unlock sound %d, "
+			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.holdR3, (int)g_cfg.sound,
 			(int)g_cfg.vibration, (int)UseSDLControllerInput);
 		if (!UseSDLControllerInput)
 		{
@@ -1448,7 +1349,8 @@ namespace AliceMod
 			if (g.wButtons == 0 && g.bLeftTrigger < kRelease && g.bRightTrigger < kRelease) g_swallow = false;
 			else { g = {}; return; }
 		}
-		AimFilter(g, now);
+		if (g_cfg.holdR3 != 0) HoldR3Filter(g, now);
+		else g_hold = {};
 	}
 
 	void BeforeEvent(void* object, UFunction* function)
@@ -1505,6 +1407,10 @@ namespace AliceMod
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
 		BloomTick(pc, wi);
+		{
+			const int aimFlag = (!pc || !wi || InFrontEnd(wi, pc)) ? -1 : (int)pc->bFirstPersonViewActive;
+			if (g_gameAiming.exchange(aimFlag) != aimFlag) Log("[aim] game aim flag %d", aimFlag);
+		}
 		if (wi != g_ffWorld)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");
