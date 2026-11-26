@@ -178,7 +178,7 @@ bool UObject::IsDefaultObject()
 template<typename T> T GetVirtualFunction(const void* instance, size_t index)
 {
 	auto vtable = *static_cast<const void***>(const_cast<void*>(instance));
-	return reinterpret_cast<T>(vtable[index]);
+	return reinterpret_cast<T>(const_cast<void*>(vtable[index])); // clang: no const on function pointers
 }
 
 void UObject::ProcessEvent(class UFunction* uFunction, void* uParams, void* uResult)

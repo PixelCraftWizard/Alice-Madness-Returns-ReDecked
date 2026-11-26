@@ -107,7 +107,9 @@ namespace AliceMod
 			XINPUT_VIBRATION v{ low, high };
 			t_ourRumble = true;
 			if (g_xinputSet) g_xinputSet.stdcall<DWORD>(0, &v);
-			else XInputSetState(0, &v);
+			else if (HMODULE x = GetModuleHandleW(L"XINPUT1_3.dll"))
+				if (auto set = reinterpret_cast<DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*)>(GetProcAddress(x, "XInputSetState")))
+					set(0, &v);
 			t_ourRumble = false;
 		}
 

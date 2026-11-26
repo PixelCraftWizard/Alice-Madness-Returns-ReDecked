@@ -588,6 +588,11 @@ private:
 	}
 };
 
+struct FPointer
+{
+	uintptr_t Dummy; // 0x0000 (0x04)
+};
+
 template<typename TKey, typename TValue>
 class TMap
 {
@@ -1105,10 +1110,7 @@ struct FScriptDelegate
 	class FName FunctionName; // 0x0000 (0x08)
 };
 
-struct FPointer
-{
-	uintptr_t Dummy; // 0x0000 (0x04)
-};
+// FPointer: defined earlier, before TMap uses it (clang)
 
 struct FQWord
 {
