@@ -29,7 +29,7 @@ namespace AliceMod
 		struct Settings
 		{
 			double fov = 0.0;          // degrees added to the 70-degree play view, -20..40
-			double aim = 0.0;          // 0 Original, 1 Half-pull Full-pull, 2 Swap, 3 Trigger mode
+			double aim = 0.0;          // 0 Original, 1 Half-pull Full-pull, 2 Swap, 3 Trigger mode, 4 Hold R3
 			double lockTime = 0.5;     // s, 0.2..1.5
 			double lockWindow = 0.25;  // s, 0.1..2.0
 			double sound = 1.0;        // unlock chime
@@ -49,7 +49,7 @@ namespace AliceMod
 		struct Key { const char* name; double* value; double lo, hi; };
 		const Key kKeys[] = {
 			{ "FieldOfView", &g_cfg.fov, -20, 40 },
-			{ "AimControls", &g_cfg.aim, 0, 3 },
+			{ "AimControls", &g_cfg.aim, 0, 4 },
 			{ "AimLockTime", &g_cfg.lockTime, 0.2, 1.5 },
 			{ "LockWindow", &g_cfg.lockWindow, 0.1, 2.0 },
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
@@ -632,7 +632,10 @@ namespace AliceMod
 			}
 
 			a.m3Down = lt >= kPress ? true : lt < kRelease ? false : a.m3Down;
-			const bool enter = mode == 1 ? a.pull == Pull::Half : mode == 2 ? lt >= 64 : mode == 3 && a.ltAims && a.m3Down;
+			// Hold R3: aim while the right stick is held in (L3 alongside it doesn't count as letting go)
+			const bool r3Held = (held & kRS) != 0;
+			const bool enter = mode == 1 ? a.pull == Pull::Half : mode == 2 ? lt >= 64
+				: mode == 3 ? a.ltAims && a.m3Down : mode == 4 && r3Held;
 			const bool leave = mode == 1 ? a.pull != Pull::Half : mode == 2 ? lt < 32 : !enter;
 
 			if (a.tapActive || a.quitActive)
@@ -661,12 +664,12 @@ namespace AliceMod
 					a.quit0Until = now + kTap;
 					a.quit1Until = now + 2 * kTap;
 				}
-				Log("[trigger] aim controls %d: aim off (%s)", mode, mode != 2 ? "RS click out" : "LT re-press");
+				Log("[trigger] aim controls %d: aim off (%s)", mode, mode == 4 ? "R3 let go, RS click out" : mode != 2 ? "RS click out" : "LT re-press");
 			}
 
 			// The buttons the game gets: the real RS click hidden in Swap and Trigger mode, our taps added.
 			WORD out = held;
-			if (mode == 2 || mode == 3) out &= ~kRS;
+			if (mode == 2 || mode == 3 || mode == 4) out &= ~kRS;
 			if (a.tapActive) out |= kRS;
 			g.wButtons = out;
 
@@ -771,8 +774,9 @@ namespace AliceMod
 				  L"Original: the game's own. Half-pull Full-pull: pull LT partway to aim the Pepper Grinder; pull it all the way "
 				  L"in one go to target; once you have aimed for the lock time, a full pull keeps aiming. Swap: hold LT to aim, "
 				  L"let go to stop; click the right stick to lock on, click again to let go. Trigger mode: click the right stick "
-				  L"to switch LT between targeting and the Pepper Grinder.",
-				  0, 3, 1, L"", { L"Original", L"Half-pull Full-pull", L"Swap", L"Trigger mode" } },
+				  L"to switch LT between targeting and the Pepper Grinder. Hold R3: aim the Pepper Grinder only while you hold the "
+				  L"right stick in; let go to stop.",
+				  0, 4, 1, L"", { L"Original", L"Half-pull Full-pull", L"Swap", L"Trigger mode", L"Hold R3" } },
 				{ Kind::Slider, L"Aim lock time", &g_cfg.lockTime,
 				  L"Half-pull Full-pull: how long you aim the Pepper Grinder before a full pull keeps aiming instead of "
 				  L"switching to targeting.", 0.2, 1.5, 0.05, L"%.2f s" },
