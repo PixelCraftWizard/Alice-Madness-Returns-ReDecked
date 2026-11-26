@@ -13,6 +13,8 @@
 
 #pragma comment(lib, "winmm.lib")
 
+extern safetyhook::InlineHook XInputGetStateHook; // SDLControllerInput.cpp: the real XInputGetState
+
 namespace AliceMod
 {
 	namespace
@@ -30,6 +32,7 @@ namespace AliceMod
 			double lockWindow = 0.25;  // s, 0.1..2.0
 			double sound = 1.0;        // unlock chime
 			double vibration = 1.0;    // unlock vibration
+			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -40,6 +43,7 @@ namespace AliceMod
 			{ "LockWindow", &g_cfg.lockWindow, 0.1, 2.0 },
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
 			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
+			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
 		};
 
 		void LoadSettings()
@@ -390,6 +394,64 @@ namespace AliceMod
 			g.bLeftTrigger = (BYTE)ltOut;
 		}
 
+
+		// ---- Intro movies: one press skips one movie --------------------------------------------------------------
+
+		constexpr double kIntroMinShow = 0.20;   // s a movie stays on screen before a press counts
+		constexpr WORD kSkipButtons = XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_A;
+
+		std::atomic<bool> g_introActive{ false }, g_introSkipWanted{ false }, g_introSkipUsed{ false };
+		std::atomic<double> g_introStart{ 0.0 };
+		std::atomic<int> g_introSeq{ 0 }, g_skipChecks{ 0 };
+		std::atomic<WORD> g_gameHeld{ 0 };       // the pad as the game last read it (FilterPad)
+		std::atomic<double> g_gameHeldAt{ 0.0 };
+		wchar_t g_introName[64] = L"";
+
+		bool OurWindowFocused()
+		{
+			DWORD pid = 0;
+			HWND fg = GetForegroundWindow();
+			if (fg) GetWindowThreadProcessId(fg, &pid);
+			return pid == GetCurrentProcessId();
+		}
+
+		WORD IntroHeld()
+		{
+			WORD held = 0;
+			XINPUT_STATE st{};
+			DWORD r = ERROR_DEVICE_NOT_CONNECTED;
+			if (UseSDLControllerInput && XInputGetStateHook) r = XInputGetStateHook.stdcall<DWORD>(0, &st);
+			else if (g_xinputGet) r = g_xinputGet.stdcall<DWORD>(0, &st);
+			if (r == ERROR_SUCCESS) held |= st.Gamepad.wButtons & kSkipButtons;
+			if (Now() - g_gameHeldAt.load() < 0.1) held |= g_gameHeld.load() & kSkipButtons;
+			if (OurWindowFocused() && ((GetAsyncKeyState(VK_RETURN) | GetAsyncKeyState(VK_SPACE) | GetAsyncKeyState(VK_ESCAPE)) & 0x8000))
+				held |= 0x8000; // keyboard, as a button bit no pad uses here
+			return held;
+		}
+
+		// Polls on its own thread: the game may not read the pad while it loads behind the startup movies.
+		void IntroWatch()
+		{
+			WORD prev = IntroHeld(); // a button already held is not a press
+			int seq = g_introSeq.load();
+			while (g_introActive.load())
+			{
+				const WORD held = IntroHeld();
+				const int nowSeq = g_introSeq.load();
+				if (nowSeq != seq) { seq = nowSeq; prev |= held; } // a new movie: a hold carried over is not a press
+				const WORD pressed = held & ~prev;
+				prev = held;
+				if (pressed && !g_introSkipUsed.load() && Now() - g_introStart.load() >= kIntroMinShow)
+				{
+					g_introSkipUsed = true;
+					g_introSkipWanted = true;
+					Log("[intro] skip %ls (%s, after %.2f s)", g_introName, (pressed & 0x8000) ? "keyboard" : "pad",
+						Now() - g_introStart.load());
+				}
+				Sleep(10);
+			}
+		}
+
 		// ---- The PC Settings menu -----------------------------------------------------------------------------------
 
 		enum class Kind { Header, Slider, Choice, Toggle, Action };
@@ -430,6 +492,10 @@ namespace AliceMod
 				  L"A short controller pulse, timed to the chime, when you earn an achievement." },
 				{ Kind::Action, L"Test unlock feedback", nullptr,
 				  L"Plays the unlock chime and vibration now (whichever are on), without unlocking anything." },
+				{ Kind::Header, L"Startup" },
+				{ Kind::Toggle, L"Skip intros with a press", &g_cfg.introSkip,
+				  L"Each press of Start or A skips the logo movie on screen: one movie per press, so spamming shows each "
+				  L"one for a split second. Takes effect the next time the game starts." },
 			};
 			return items;
 		}
@@ -907,6 +973,33 @@ namespace AliceMod
 
 	bool IsMenuOpen() { return g_open; }
 
+	void OnIntroMovie(const wchar_t* name, bool autoSkipped)
+	{
+		if (g_introActive && g_skipChecks.load())
+			Log("[intro] %ls: skip check ran %d times", g_introName, g_skipChecks.load());
+		g_skipChecks = 0;
+		wcsncpy_s(g_introName, name, _TRUNCATE);
+		g_introSkipWanted = false;
+		g_introSkipUsed = autoSkipped; // MadnessPatch's auto skip already takes this one
+		g_introStart = Now();
+		g_introSeq++;
+		Log("[intro] %ls starts%s", name, autoSkipped ? " (auto skipped by MadnessPatch)" : "");
+		if (g_cfg.introSkip != 0 && !g_introActive.exchange(true))
+			std::thread(IntroWatch).detach();
+	}
+
+	void OnIntrosDone()
+	{
+		if (g_skipChecks.load()) Log("[intro] %ls: skip check ran %d times", g_introName, g_skipChecks.load());
+		if (g_introActive.exchange(false)) Log("[intro] intros done (loading movie)");
+		g_introSkipWanted = false;
+	}
+
+	void OnSkipCheck() { g_skipChecks++; }
+
+	bool TakeIntroSkip() { return g_introSkipWanted.exchange(false); }
+
+
 	bool BlockGameRumble() { return Now() < g_rumbleUntil.load(); }
 
 	void OnUnlock(int achvId)
@@ -922,6 +1015,7 @@ namespace AliceMod
 		const double now = Now();
 		XINPUT_GAMEPAD& g = state->Gamepad;
 		if (!connected) { g = {}; return; }
+		if (g_introActive.load()) { g_gameHeld = g.wButtons; g_gameHeldAt = now; }
 
 		// The menu stops drawing during movies and loading: close it so the pad is not blocked unseen.
 		if (g_open && MoviePlaying()) SetOpen(false, "no longer drawn");

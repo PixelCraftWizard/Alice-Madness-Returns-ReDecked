@@ -1904,14 +1904,16 @@ namespace AchievementOverlay
         UCanvas* c = d.canvas;
         const float s = d.s;
         const float dispW = (float)c->SizeX;
+        const float dispH = (float)c->SizeY;
 
         const float toastW = 440.0f * s;
         const float margin = 22.0f * s;
         const float spacing = 10.0f * s;
         const float pad = 24.0f * s;
         const float iconSize = 60.0f * s;
-        const float onX = dispW - toastW - margin;
-        const float offX = dispW + 10.0f;
+        // AliceMod: bottom centre, sliding up from the bottom edge; later toasts stack above
+        const float x = floorf((dispW - toastW) * 0.5f);
+        const float bottomMargin = 48.0f * s;
 
         const float headScale = (15.0f * s) / d.fontUnitHeight;
         const float nameScale = (18.0f * s) / d.fontUnitHeight;
@@ -1926,41 +1928,30 @@ namespace AchievementOverlay
         if (g_toastNameWrap.size() < g_toasts.size()) g_toastNameWrap.resize(g_toasts.size());
         if (g_toastDescWrap.size() < g_toasts.size()) g_toastDescWrap.resize(g_toasts.size());
 
-        float targetY = margin;
+        float slotBottom = dispH - bottomMargin;
         for (size_t ti = 0; ti < g_toasts.size(); ti++)
         {
             ToastItem& it = g_toasts[ti];
             float t = (float)(now - it.start);
 
-            float x, alpha;
+            float slide, alpha; // slide: 1 = fully below the screen edge, 0 = in place
             if (t < kSlideMs)
             {
                 float k = t / kSlideMs;
                 k = 1.0f - (1.0f - k) * (1.0f - k); // ease-out
-                x = offX + (onX - offX) * k;
+                slide = 1.0f - k;
                 alpha = k;
             }
             else if (t < kHoldMs)
             {
-                x = onX;
+                slide = 0.0f;
                 alpha = 1.0f;
             }
             else
             {
                 float k = (t - kHoldMs) / (kTotalMs - kHoldMs);
-                x = onX + (offX - onX) * (k * k); // ease-in
+                slide = k * k; // ease-in
                 alpha = 1.0f - k;
-            }
-            x = floorf(x);
-
-            // Ease the vertical slot so cards slide up when one above expires
-            if (!it.placed)
-            {
-                it.animY = targetY; it.placed = true;
-            }
-            else
-            {
-                it.animY += (targetY - it.animY) * 0.25f;
             }
 
             int id = it.achvId;
@@ -1974,7 +1965,18 @@ namespace AchievementOverlay
             float textH = headBlock + g_toastNameWrap[ti].lines.size() * nameH + g_toastDescWrap[ti].lines.size() * descH;
             float bodyH = textH > iconSize ? textH : iconSize;
             float toastH = floorf(bodyH + pad * 2.0f);
-            float y = floorf(it.animY);
+
+            // Ease the vertical slot so cards drop down when one below expires
+            const float targetY = slotBottom - toastH;
+            if (!it.placed)
+            {
+                it.animY = targetY; it.placed = true;
+            }
+            else
+            {
+                it.animY += (targetY - it.animY) * 0.25f;
+            }
+            float y = floorf(it.animY + slide * (dispH - targetY + 10.0f));
 
             DrawSoftBox(d, x + 4.0f * s, y + 8.0f * s, toastW - 8.0f * s, toastH - 8.0f * s, 14.0f * s, WithAlpha(kBlack, 0.55f * alpha));
             DrawPanel(d, x, y, toastW, toastH, alpha, true);
@@ -2009,7 +2011,7 @@ namespace AchievementOverlay
                 ty += descH;
             }
 
-            targetY += toastH + spacing;
+            slotBottom -= toastH + spacing;
         }
     }
 

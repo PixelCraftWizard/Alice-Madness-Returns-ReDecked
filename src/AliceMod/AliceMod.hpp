@@ -25,4 +25,11 @@ namespace AliceMod
 	void AfterEvent(void* object, UFunction* function);
 	void OnPostRender(UCanvas* canvas);
 	bool IsMenuOpen();
+
+	// Startup intro movies (EA, Spicy Horse, Unreal): a fresh press of Start/A (or Enter/Space/Esc) skips the one on
+	// screen, one movie per press. Called from IntroSkip.cpp's PlayMovie and SkipMovie hooks.
+	void OnIntroMovie(const wchar_t* name, bool autoSkipped);
+	void OnIntrosDone();
+	void OnSkipCheck();
+	bool TakeIntroSkip();
 }

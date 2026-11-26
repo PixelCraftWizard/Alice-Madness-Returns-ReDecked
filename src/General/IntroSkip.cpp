@@ -14,6 +14,7 @@ static unsigned int __fastcall FFullScreenMovieBink_PlayMovie_Hook(int* thisp, i
 		{
 			(void)FFullScreenMovieBink_PlayMovie.disable();
 			(void)SkipMovie.disable();
+			AliceMod::OnIntrosDone();
 		}
 		else if (SkipEAIntro && _wcsicmp(MovieFilename, L"Intro_EA.bik\x00") == 0)
 		{
@@ -27,6 +28,11 @@ static unsigned int __fastcall FFullScreenMovieBink_PlayMovie_Hook(int* thisp, i
 		{
 			shouldSkipMovie = true;
 		}
+
+		if (_wcsicmp(MovieFilename, L"LoadingMovie.bik\x00") != 0)
+		{
+			AliceMod::OnIntroMovie(MovieFilename, shouldSkipMovie);
+		}
 	}
 
 	return FFullScreenMovieBink_PlayMovie.unsafe_thiscall<unsigned int>(thisp, a2, MovieFilename, a4, a5, a6, a7, a8, a9, Src);
@@ -34,7 +40,8 @@ static unsigned int __fastcall FFullScreenMovieBink_PlayMovie_Hook(int* thisp, i
 
 static void OnSkipMovie(safetyhook::Context& ctx)
 {
-	if (shouldSkipMovie)
+	AliceMod::OnSkipCheck();
+	if (shouldSkipMovie || AliceMod::TakeIntroSkip())
 	{
 		ctx.eax = 0;
 		shouldSkipMovie = false;
@@ -43,7 +50,9 @@ static void OnSkipMovie(safetyhook::Context& ctx)
 
 void ApplyIntroSkip()
 {
-	if (!SkipEAIntro && !SkipSHIntro && !SkipUEIntro) return;
+	// AliceMod: a press skips the intro movie on screen, one movie per press
+	const bool pressToSkip = IniHelper::ReadInteger("AliceMod", "PressToSkipIntros", 1) != 0;
+	if (!SkipEAIntro && !SkipSHIntro && !SkipUEIntro && !pressToSkip) return;
 
 	FFullScreenMovieBink_PlayMovie = HookHelper::CreateHook((void*)GetAddress(Addr::PlayMovie), &FFullScreenMovieBink_PlayMovie_Hook);
 	SkipMovie = safetyhook::create_mid(GetAddress(Addr::SkipMovie), OnSkipMovie);
