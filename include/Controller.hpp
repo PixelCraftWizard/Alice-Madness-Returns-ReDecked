@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <Windows.h>
 #include <Xinput.h>
+#include <mutex>
 
 namespace ControllerHelper
 {
@@ -434,7 +435,18 @@ namespace ControllerHelper
 	// Main Poll Function
 	// ==========================================================
 
+	// AliceMod: the intro watcher polls from its own thread while the game polls from its game thread.
+	inline std::recursive_mutex s_pollMutex;
+
+	inline DWORD PollControllerUnlocked(XINPUT_STATE* pState, bool InvertABXYButtons, bool InvertShoulderTriggers);
+
 	inline DWORD PollController(XINPUT_STATE* pState, bool InvertABXYButtons, bool InvertShoulderTriggers)
+	{
+		std::lock_guard<std::recursive_mutex> lock(s_pollMutex);
+		return PollControllerUnlocked(pState, InvertABXYButtons, InvertShoulderTriggers);
+	}
+
+	inline DWORD PollControllerUnlocked(XINPUT_STATE* pState, bool InvertABXYButtons, bool InvertShoulderTriggers)
 	{
 		ProcessSDLEvents();
 

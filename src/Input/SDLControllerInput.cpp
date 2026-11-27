@@ -58,6 +58,12 @@ void ApplyUseSDLControllerInput()
 	if (!UseSDLControllerInput) return;
 
 	ControllerHelper::InitializeSDLGamepad();
+	{
+		// AliceMod: open the pad now. Before, it opened on the game's first poll, which comes only once the engine
+		// loop runs (behind the EA logo), so a press in the first second of the intros was never seen.
+		XINPUT_STATE st{};
+		ControllerHelper::PollController(&st, InvertABXYButtons, InvertShoulderTriggers);
+	}
 	XInputGetStateHook = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputGetState", &XInputGetState_Hook);
 	XInputSetStateHook = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputSetState", &XInputSetState_Hook);
 }

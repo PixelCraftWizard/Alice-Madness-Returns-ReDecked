@@ -7,6 +7,8 @@
 #include "Features.hpp"
 #include "AliceMod.hpp"
 
+#include <shlobj.h>
+
 #include <chrono>
 #include <cstdarg>
 #include <mutex>
@@ -43,6 +45,9 @@ namespace AliceMod
 			                        // buffers (no file-mapping staging copies, no 10 MB/submission upload throttle), -1 = leave DXVK's default
 			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
 			double prompts = 0.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
+			double matchDisplay = 1.0; // at start: resolution + frame cap from the screen's current mode
+			double renderScale = 0.0;  // % of the output resolution the 3D scene renders at; 0 = auto
+			double physx = 0.0;        // the engine's PhysXLevel (0 off/low, 1 medium, 2 high); not an [AliceMod] key
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -60,6 +65,8 @@ namespace AliceMod
 			{ "GameFOVInCutscenes", &g_cfg.cutsceneFov, 0, 1 },
 			{ "DXVKTextureMemory", &g_cfg.dxvkTexMem, -1, 3072 },
 			{ "DisableScaleformAMP", &g_cfg.noAmp, 0, 1 },
+			{ "MatchDisplay", &g_cfg.matchDisplay, 0, 1 },
+			{ "RenderScale", &g_cfg.renderScale, 0, 100 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -123,6 +130,56 @@ namespace AliceMod
 			std::string v = (n > 0 && n < sizeof(cur)) ? std::string(cur) + "; " + opt : std::string(opt);
 			SetEnvironmentVariableA("DXVK_CONFIG", v.c_str());
 			LogF("[dxvk] DXVK_CONFIG=\"%s\"%s", v.c_str(), GetModuleHandleW(L"d3d9.dll") ? " (d3d9.dll already loaded, applies at device creation)" : "");
+		}
+
+		// ---- Match the display ------------------------------------------------------------------------------------
+		// The game keeps whatever ResX/ResY its ini holds (1280x800 from the Deck's own screen), so on a 4K TV it ran
+		// 1280x800 scaled by the compositor, with a 120 fps cap whatever the screen. At start (before the engine reads
+		// its ini) this writes the screen's current mode into [SystemSettings] (Game Mode reports what gamescope gives
+		// the game, the desktop the real mode), and caps the frame rate at the refresh rate. The 3D scene renders at
+		// ScreenPercentage of that and is upscaled (UpscaleScreenPercentage), while the menus, HUD and text stay at
+		// the full resolution; auto keeps the scene at about 1920x1080 worth of pixels so a 4K TV costs the GPU what
+		// 1080p does.
+		std::wstring EngineIni()
+		{
+			wchar_t docs[MAX_PATH] = L"";
+			if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, docs))) return L"";
+			return std::wstring(docs) + L"\\My Games\\Alice Madness Returns\\AliceGame\\Config\\AliceEngine.ini";
+		}
+
+		void MatchDisplay()
+		{
+			if (g_cfg.matchDisplay == 0) { LogF("[display] MatchDisplay off: the ini's resolution and MaxFPS %d", MaxFPS); return; }
+			DEVMODEW dm{};
+			dm.dmSize = sizeof(dm);
+			if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) || dm.dmPelsWidth < 640 || dm.dmPelsHeight < 400)
+			{
+				LogF("[display] could not read the screen mode: left as it is");
+				return;
+			}
+			const int w = (int)dm.dmPelsWidth, h = (int)dm.dmPelsHeight;
+			const int hz = dm.dmDisplayFrequency > 1 ? (int)dm.dmDisplayFrequency : 60;
+			const std::wstring ini = EngineIni();
+			if (ini.empty() || GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES)
+			{
+				LogF("[display] screen %dx%d at %d Hz; no AliceEngine.ini yet (first start): MadnessPatch's AutoResolution sets it", w, h, hz);
+				return;
+			}
+			const wchar_t* S = L"SystemSettings";
+			const int oldW = GetPrivateProfileIntW(S, L"ResX", 0, ini.c_str()), oldH = GetPrivateProfileIntW(S, L"ResY", 0, ini.c_str());
+			double pct = g_cfg.renderScale;
+			if (pct <= 0) pct = std::min(100.0, std::floor(100.0 * std::sqrt(1920.0 * 1080.0 / ((double)w * h)) + 0.5));
+			pct = std::clamp(pct, 25.0, 100.0);
+			wchar_t v[32];
+			swprintf(v, 32, L"%d", w); WritePrivateProfileStringW(S, L"ResX", v, ini.c_str());
+			swprintf(v, 32, L"%d", h); WritePrivateProfileStringW(S, L"ResY", v, ini.c_str());
+			swprintf(v, 32, L"%.6f", pct); WritePrivateProfileStringW(S, L"ScreenPercentage", v, ini.c_str());
+			WritePrivateProfileStringW(S, L"UpscaleScreenPercentage", L"True", ini.c_str());
+			const int oldCap = MaxFPS;
+			MaxFPS = hz; // EnginePointers writes it to MaxSmoothedFrameRate
+			LogF("[display] screen %dx%d at %d Hz: game %dx%d -> %dx%d, 3D scene at %.0f%% (%dx%d, %s), frame cap %d -> %d",
+				w, h, hz, oldW, oldH, w, h, pct, (int)(w * pct / 100), (int)(h * pct / 100),
+				g_cfg.renderScale <= 0 ? "auto" : "set", oldCap, MaxFPS);
 		}
 
 		void ApplyToastLook()
@@ -567,40 +624,115 @@ namespace AliceMod
 		std::atomic<double> g_lastTickAt{ 0.0 };   // the engine loop's last tick (it reads the pad there)
 		std::atomic<void*> g_movie{ nullptr };    // FFullScreenMovieBink, from MadnessPatch's PlayMovie hook
 
-		// The game's own skip (Current build exe+174E90, a FFullScreenMovieBink method with no arguments) is only
-		// called from the input handling in the engine tick (exe+1785C8). Before the first tick (the engine still
-		// starting up behind the EA logo, ~1-2 s) a press reached nothing. For a startup movie that isn't the last one
-		// its skip path only writes flags the movie thread polls ([+0x90] = 1, next movie), so it is called from
-		// the watcher thread then. Its own gates stay: SkippableMovies ([+0x5C]) or SkipEALogoTime / 4.5 s.
-		using MovieSkipFn = void(__thiscall*)(void*);
-		MovieSkipFn NativeMovieSkip()
+		// ---- How a skip is carried out ---------------------------------------------------------------------------
+		// FFullScreenMovieBink (Current build) keeps the startup playlist at [+0x80] (32-byte entries), count [+0x84],
+		// index [+0x8C], a "stop the list after this movie" flag [+0x90] and the open Bink handle [+0x54].
+		// The game's own skip (exe+174E90, reached through the SkippableMovies input) does NOT stop a startup movie
+		// that isn't the last: the first press only sets [+0x90], the movie plays to its end, and only a second press
+		// stops it. That, plus nothing reading the pad until the engine loop ran, was the late EA/Cheshire skip.
+		// Here a press is handed to the movie's own thread: the movie Tick (exe+176DA0, a virtual called by the
+		// render thread's tickables) calls StopMovie(1) (exe+172230: closes the Bink and opens the next playlist entry,
+		// exactly the game's own stop path) before it decodes the next frame. The game's skip is switched off while
+		// the startup movies play, so one press never skips two movies.
+		using MovieTickFn = void(__thiscall*)(void*, float);
+		using MovieStopFn = void(__thiscall*)(void*, int);
+		using TickablesFn = void(__cdecl*)();
+		safetyhook::InlineHook g_movieTickHook, g_nativeSkipHook, g_renderCmdHook;
+		MovieStopFn g_movieStop = nullptr;
+		TickablesFn g_tickables = nullptr;
+		std::atomic<int> g_skipRequestSeq{ 0 };    // the g_introSeq a press asked to skip (0 = none)
+		std::atomic<double> g_skipRequestAt{ 0.0 };
+		std::atomic<double> g_movieTickAt{ 0.0 };  // the movie's last Tick (render thread)
+		std::atomic<int> g_boosts{ 0 };            // movie ticks run between render commands (see RenderCommand)
+
+		bool CodeAt(uintptr_t va, const unsigned char* bytes, size_t n)
 		{
-			static const unsigned char kSkip[] = { 0x83, 0x79, 0x5C, 0x00, 0xDB, 0x41, 0x44, 0x56, 0xDC, 0x49, 0x4C };
-			static MovieSkipFn fn = [] {
-				if (Addresses::g_build != GameBuild::Current) return (MovieSkipFn)nullptr;
-				const uintptr_t at = Addresses::g_moduleBase + (0x574E90 - 0x400000);
-				return memcmp((const void*)at, kSkip, sizeof(kSkip)) == 0 ? (MovieSkipFn)at : (MovieSkipFn)nullptr;
-			}();
-			return fn;
+			return Addresses::g_build == GameBuild::Current &&
+				memcmp((const void*)(Addresses::g_moduleBase + (va - 0x400000)), bytes, n) == 0;
+		}
+		uintptr_t Va(uintptr_t va) { return Addresses::g_moduleBase + (va - 0x400000); }
+
+		void __fastcall MovieTick_Own(void* movie, void*, float dt)
+		{
+			g_movieTickAt = Now();
+			const int want = g_skipRequestSeq.load();
+			if (want != 0)
+			{
+				uint8_t* m = (uint8_t*)movie;
+				const bool fresh = Now() - g_skipRequestAt.load() < 3.0;
+				if (want == g_introSeq.load() && fresh && g_introActive.load() && *(void**)(m + 0x54) != nullptr)
+				{
+					g_skipRequestSeq = 0;
+					const int index = *(int*)(m + 0x8C), count = *(int*)(m + 0x84);
+					g_movieStop(movie, 1);
+					Log("[intro] skipped %ls on the movie thread %.0f ms after the press (playlist %d of %d)",
+						g_introName, (Now() - g_skipRequestAt.load()) * 1000, index, count);
+				}
+				else if (!fresh || want != g_introSeq.load())
+					g_skipRequestSeq = 0; // that movie already ended
+			}
+			g_movieTickHook.thiscall<void>(movie, dt);
 		}
 
-		// true when the press was handed to the game's skip here
-		bool SkipBeforeEngineTick()
+		void __fastcall NativeSkip_Own(void* movie, void*)
 		{
-			if (Now() - g_lastTickAt.load() < 0.25) return false; // the engine is ticking: its own input handles it
-			uint8_t* m = (uint8_t*)g_movie.load();
-			MovieSkipFn fn = NativeMovieSkip();
-			if (!m || !fn) { Log("[intro] early press: no movie object or skip function (build not Current?)"); return false; }
-			const int index = *(int*)(m + 0x8C), count = *(int*)(m + 0x84), next = *(int*)(m + 0x90);
-			if (index < 0 || index >= count - 1 || next != 0)
+			if (g_introActive.load()) return; // the startup movies: the press is handled in MovieTick_Own
+			g_nativeSkipHook.thiscall<void>(movie);
+		}
+
+		// The render thread runs every queued command before it ticks its tickables (exe+1E6BD0, which tick the movie
+		// player), so a burst of work - a loading map's textures being created (IDirect3DDevice9::CreateTexture, the
+		// 324-382 ms EA-logo freeze) or shaders - froze the movie until the queue drained (2 s on the Chapter 1
+		// loading screen). exe+1E5550 runs before every command; after it, while a movie is open and has not ticked
+		// for 30 ms, the tickables run once in between. The engine queues the very same call as a command of its own
+		// (exe+C33680), so it is safe between commands.
+		int __cdecl RenderCommand_Own()
+		{
+			const int r = g_renderCmdHook.ccall<int>();
+			const double now = Now();
+			const double last = g_movieTickAt.load();
+			void* m = g_movie.load();
+			if (m && last > 0 && now - last > 0.030 && *(void**)((uint8_t*)m + 0x54) != nullptr)
 			{
-				Log("[intro] early press on movie %d of %d (next flag %d): left to the engine", index, count, next);
-				return false;
+				g_movieTickAt = now; // also rate-limits the extra calls if the tickables decline to tick
+				g_boosts++;
+				g_tickables();
 			}
-			fn(m);
-			Log("[intro] early press: game skip called before the engine loop (movie %d of %d, next flag now %d)",
-				index, count, *(int*)(m + 0x90));
-			return true;
+			return r;
+		}
+
+		void HookMoviePlayer()
+		{
+			static const unsigned char kTick[] = { 0x55, 0x8B, 0xEC, 0x0F, 0x57, 0xC9, 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
+			static const unsigned char kStop[] = { 0x55, 0x8B, 0xEC, 0x0F, 0x57, 0xC0, 0x53, 0x56, 0x8B, 0xF1 };
+			static const unsigned char kSkip[] = { 0x83, 0x79, 0x5C, 0x00, 0xDB, 0x41, 0x44, 0x56, 0xDC, 0x49, 0x4C };
+			static const unsigned char kCmd[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x8D, 0x45, 0xF8, 0x50 };
+			static const unsigned char kTickables[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C, 0xF6, 0x05 };
+			if (!CodeAt(0x576DA0, kTick, sizeof kTick) || !CodeAt(0x572230, kStop, sizeof kStop) ||
+				!CodeAt(0x574E90, kSkip, sizeof kSkip) || !CodeAt(0x5E5550, kCmd, sizeof kCmd) ||
+				!CodeAt(0x5E6BD0, kTickables, sizeof kTickables))
+			{
+				Log("[intro] movie player code not found in this build: press-to-skip and movie smoothing off");
+				return;
+			}
+			g_movieStop = (MovieStopFn)Va(0x572230);
+			g_tickables = (TickablesFn)Va(0x5E6BD0);
+			if (g_cfg.introSkip != 0)
+			{
+				g_movieTickHook = HookHelper::CreateHook((void*)Va(0x576DA0), &MovieTick_Own);
+				if (g_movieTickHook) g_nativeSkipHook = HookHelper::CreateHook((void*)Va(0x574E90), &NativeSkip_Own);
+			}
+			else
+				g_movieTickHook = HookHelper::CreateHook((void*)Va(0x576DA0), &MovieTick_Own); // the tick time only
+			if (g_movieTickHook) g_renderCmdHook = HookHelper::CreateHook((void*)Va(0x5E5550), &RenderCommand_Own);
+			Log("[intro] movie hooks: tick %d, skip %d, ticks between render commands %d",
+				(bool)g_movieTickHook, (bool)g_nativeSkipHook, (bool)g_renderCmdHook);
+		}
+
+		void RequestSkip()
+		{
+			g_skipRequestAt = Now();
+			g_skipRequestSeq = g_introSeq.load();
 		}
 
 		bool OurWindowFocused()
@@ -616,7 +748,7 @@ namespace AliceMod
 			WORD held = 0;
 			XINPUT_STATE st{};
 			DWORD r = ERROR_DEVICE_NOT_CONNECTED;
-			if (UseSDLControllerInput && XInputGetStateHook) r = XInputGetStateHook.stdcall<DWORD>(0, &st);
+			if (UseSDLControllerInput) r = ControllerHelper::PollController(&st, InvertABXYButtons, InvertShoulderTriggers);
 			else if (g_xinputGet) r = g_xinputGet.stdcall<DWORD>(0, &st);
 			if (r == ERROR_SUCCESS) held |= st.Gamepad.wButtons & kSkipButtons;
 			if (Now() - g_gameHeldAt.load() < 0.1) held |= g_gameHeld.load() & kSkipButtons;
@@ -639,12 +771,10 @@ namespace AliceMod
 				prev = held;
 				if (pressed && !g_introSkipUsed.load() && Now() - g_introStart.load() >= kIntroMinShow)
 				{
-					// Only the early window is handled here; once the engine ticks, its own SkippableMovies input
-					// skips (a deferred skip flag would also skip the NEXT movie at its start).
-					const bool early = SkipBeforeEngineTick();
-					if (early) g_introSkipUsed = true;
+					const bool handled = (bool)g_movieTickHook;
+					if (handled) { g_introSkipUsed = true; RequestSkip(); }
 					Log("[intro] press on %ls (%s, after %.2f s)%s", g_introName, (pressed & 0x8000) ? "keyboard" : "pad",
-						Now() - g_introStart.load(), early ? ": skipped early" : "");
+						Now() - g_introStart.load(), handled ? "" : ": no movie hook, left to the game");
 				}
 				Sleep(10);
 			}
@@ -679,6 +809,18 @@ namespace AliceMod
 				  L"Which controller's buttons the game shows. Steam Deck: dark A/B/X/Y and L1/R1/L2/R2, takes effect "
 				  L"the next time the game starts (the others change at once).",
 				  0, 3, 1, L"", { L"Auto", L"Xbox 360", L"PlayStation 3", L"Steam Deck" } },
+				{ Kind::Toggle, L"Match the display", &g_cfg.matchDisplay,
+				  L"At start the game takes the screen's own resolution and refresh rate as its frame cap: the Deck's "
+				  L"screen handheld, the TV's mode when docked. Takes effect the next time the game starts." },
+				{ Kind::Slider, L"3D render scale", &g_cfg.renderScale,
+				  L"How much of that resolution the 3D scene renders at (menus and text stay sharp). Auto keeps it near "
+				  L"1080p worth of pixels, so a 4K TV runs like 1080p. Takes effect the next time the game starts.",
+				  0, 100, 5, L"%.0f%%" },
+				{ Kind::Choice, L"NVIDIA PhysX effects", &g_cfg.physx,
+				  L"The extra debris, particles and cloth the PC version adds. On the Deck they run on the CPU (PhysX's "
+				  L"GPU path is NVIDIA-only), so Medium and High can cost frame rate in busy fights. Applies from the next "
+				  L"area load; a restart makes sure every effect follows it.",
+				  0, 2, 1, L"", { L"Off", L"Medium", L"High" } },
 				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
@@ -716,6 +858,7 @@ namespace AliceMod
 			return items;
 		}
 
+		std::atomic<int> g_physxWanted{ -1 };
 		std::atomic<bool> g_open{ false };
 		bool g_swallow = false;        // after closing: the game sees a neutral pad until everything is let go
 		bool g_chordWas = false;
@@ -748,6 +891,8 @@ namespace AliceMod
 			case Kind::Slider:
 			{
 				double v = std::round((*item.value + dir * item.step) / item.step) * item.step;
+				if (item.value == &g_cfg.renderScale) // Auto, then 25..100
+					v = (*item.value <= 0 && dir > 0) ? 25.0 : (v < 25.0 ? 0.0 : v);
 				*item.value = std::clamp(v, item.lo, item.hi);
 				break;
 			}
@@ -784,6 +929,7 @@ namespace AliceMod
 				UsePS3ControllerIcons = (int)g_cfg.prompts;
 				if ((atStart == 3) != (UsePS3ControllerIcons == 3)) Log("[menu] Steam Deck prompts change at the next start");
 			}
+			if (item.value == &g_cfg.physx) g_physxWanted = (int)g_cfg.physx; // applied by Tick on the game thread
 			ApplyToastLook();
 			SaveSettings();
 		}
@@ -992,7 +1138,10 @@ namespace AliceMod
 			wchar_t buf[64] = L"";
 			switch (item.kind)
 			{
-			case Kind::Slider: swprintf(buf, 64, item.fmt, *item.value); break;
+			case Kind::Slider:
+				if (item.value == &g_cfg.renderScale && *item.value <= 0) return L"Auto";
+				swprintf(buf, 64, item.fmt, *item.value);
+				break;
 			case Kind::Choice: return item.choices[std::clamp((int)*item.value, 0, (int)item.choices.size() - 1)];
 			case Kind::Toggle: return *item.value != 0 ? L"On" : L"Off";
 			case Kind::Action: return L"Play";
@@ -1260,6 +1409,8 @@ namespace AliceMod
 		LoadSettings();
 		ConfigureDXVK();
 		DisableAmp();
+		HookMoviePlayer();
+		MatchDisplay();
 		AchievementOverlay::g_onToast = &OnUnlock;
 		Log("[alice] AliceMod loaded: FOV %+.0f, unlock sound %d, "
 			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.sound,
@@ -1278,6 +1429,11 @@ namespace AliceMod
 	{
 		g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
 		Log("[alice] camera update %s", g_updateCam ? "found" : "NOT found (no FOV change)");
+		if (g_State.AliceEngine)
+		{
+			g_cfg.physx = std::clamp(g_State.AliceEngine->PhysXLevel, 0, 2);
+			Log("[physx] PhysXLevel %d at start", g_State.AliceEngine->PhysXLevel);
+		}
 	}
 
 	bool IsMenuOpen() { return g_open; }
@@ -1407,6 +1563,31 @@ namespace AliceMod
 	{
 		Probe::GameFrame();
 		g_lastTickAt = Now();
+
+		if (const int want = g_physxWanted.exchange(-1); want >= 0 && g_State.AliceEngine)
+		{
+			UAliceGameEngine* eng = g_State.AliceEngine;
+			const int before = eng->PhysXLevel;
+			eng->eventExecPhysXLevel(want); // the game's own options handler
+			const int after = eng->PhysXLevel;
+			if (after != want) eng->PhysXLevel = want; // the script refused (no NVIDIA GPU): set it anyway
+			const std::wstring ini = EngineIni();
+			wchar_t v[8]; swprintf(v, 8, L"%d", want);
+			if (!ini.empty()) WritePrivateProfileStringW(L"Engine.Engine", L"PhysXLevel", v, ini.c_str());
+			Log("[physx] PhysXLevel %d -> %d (game handler left %d)", before, want, after);
+		}
+
+		{
+			static int s_boostsLogged = 0;
+			static double s_boostAt = 0.0;
+			const int b = g_boosts.load();
+			if (b != s_boostsLogged && Now() - s_boostAt > 5.0)
+			{
+				Log("[movie] %d movie ticks run between render commands so far", b);
+				s_boostsLogged = b;
+				s_boostAt = Now();
+			}
+		}
 
 		// Address space (32-bit game): DXVKTextureMemory 0 keeps all managed texture copies mapped
 		{

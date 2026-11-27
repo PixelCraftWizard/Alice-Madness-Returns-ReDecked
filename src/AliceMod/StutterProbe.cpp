@@ -44,6 +44,7 @@ namespace AliceMod::Probe
 		std::atomic<double> g_movieWorst{ 0.0 };
 		std::atomic<double> g_movieAt{ 0.0 };
 		std::atomic<bool> g_running{ false };
+		std::atomic<bool> g_presented{ false };
 		std::atomic<int> g_episodes{ 0 };
 		// Short hitches (between Presents), summed per second by the watchdog: [dip] lines
 		std::atomic<int> g_frames{ 0 }, g_hitches{ 0 };
@@ -363,8 +364,84 @@ namespace AliceMod::Probe
 			LogF("[stall] wrote the in-memory exe image (%u bytes, base %08X) to AliceMod-exe-memory.bin", (unsigned)size, (unsigned)base);
 		}
 
+		// ---- Launch profile -------------------------------------------------------------------------------------
+		// From the DLL's start to the first Present the main thread is sampled every 10 ms: where the ~16 s before
+		// the first picture go. Logged once as [boot] lines: the top stacks, and the exe return addresses that are on
+		// the stack most often (inclusive time per calling function), plus CPU per thread.
+		struct Boot
+		{
+			bool on = true;
+			double from = 0, next = 0;
+			int samples = 0;
+			std::map<std::string, int> stacks;
+			std::map<uintptr_t, int> incl;
+			CpuMap cpu0;
+		} g_boot;
+
+		void BootWatch(double now)
+		{
+			Boot& b = g_boot;
+			if (!b.on) return;
+			if (g_presented.load() || now - b.from > 60.0)
+			{
+				b.on = false;
+				LogF("[boot] %.1f s from AliceMod start to the first frame, %d main-thread samples", now - b.from, b.samples);
+				Top(b.stacks, b.samples, "boot  ", 12);
+				std::vector<std::pair<int, uintptr_t>> v;
+				for (auto& [a, n] : b.incl) v.push_back({ n, a });
+				std::sort(v.rbegin(), v.rend());
+				std::string line;
+				for (size_t i = 0; i < v.size() && i < 24; i++)
+				{
+					char buf[96];
+					snprintf(buf, sizeof(buf), "%s%s %d%%", i ? ", " : "", Where(v[i].second).c_str(), b.samples ? v[i].first * 100 / b.samples : 0);
+					line += buf;
+				}
+				LogF("[boot]   on the stack: %s", line.c_str());
+				CpuMap cpu1 = CpuSnapshot();
+				std::vector<ThreadCpu> busy;
+				for (auto& [tid, v2] : cpu1)
+				{
+					auto it = b.cpu0.find(tid);
+					const double ms = (v2.second - (it != b.cpu0.end() ? it->second.second : 0)) / 10000.0;
+					if (ms >= 20.0) busy.push_back({ v2.first, ms });
+				}
+				std::sort(busy.begin(), busy.end(), [](const ThreadCpu& x, const ThreadCpu& y) { return x.cpu > y.cpu; });
+				std::string cl;
+				for (size_t i = 0; i < busy.size() && i < 10; i++)
+				{
+					char buf[200];
+					snprintf(buf, sizeof(buf), "%s%s %.0f ms", i ? ", " : "", busy[i].name.c_str(), busy[i].cpu);
+					cl += buf;
+				}
+				LogF("[boot]   cpu: %s", cl.c_str());
+				b.stacks.clear(); b.incl.clear();
+				return;
+			}
+			if (now < b.next || !g_mainH) return;
+			b.next = now + 0.010;
+			Sample smp;
+			if (!Capture(g_mainH, smp)) return;
+			b.samples++;
+			// the leaf and 7 callers keep the signatures few enough to add up
+			Sample cut = smp; cut.n = std::min(cut.n, 7);
+			b.stacks[Signature(cut)]++;
+			std::vector<uintptr_t> seen;
+			const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+			for (int i = 0; i < smp.n; i++)
+			{
+				const uintptr_t a = smp.ret[i];
+				if (a < exe || a >= exe + 0x2000000) continue;
+				if (std::find(seen.begin(), seen.end(), a) != seen.end()) continue;
+				seen.push_back(a);
+				b.incl[a]++;
+			}
+		}
+
 		void Watchdog()
 		{
+			g_boot.from = Now();
+			g_boot.cpu0 = CpuSnapshot();
 			RefreshModules();
 			double nextRefresh = Now() + 5.0;
 			bool dumped = false;
@@ -377,6 +454,8 @@ namespace AliceMod::Probe
 				Sleep(5);
 				const double now = Now();
 				MovieWatch(now);
+				BootWatch(now);
+				if (now >= nextRefresh && g_boot.on) { RefreshModules(); nextRefresh = now + 2.0; }
 				if (!dumped && now - dumpAt > 0) { dumped = true; DumpExeCode(); }
 				const double gameAt = g_game.at.load(), renderAt = g_render.at.load();
 				if (!gameAt || !renderAt) continue;
@@ -393,6 +472,19 @@ namespace AliceMod::Probe
 					const double mw = g_movieWorst.exchange(0.0);
 					char movie[64] = "";
 					if (now - g_movieAt.load() < 1.0) snprintf(movie, sizeof(movie), ", movie on screen (%d Bink frames, worst gap %.0f ms)", mf, mw * 1000);
+					{
+						// [fps] every 10 s of play: average and worst frame, for the frame cap and render scale
+						static int s_frames = 0, s_secs = 0;
+						static double s_worst = 0.0;
+						s_frames += frames; s_secs++;
+						if (worst > s_worst) s_worst = worst;
+						if (s_secs >= 10)
+						{
+							if (s_frames > 0 && now - g_movieAt.load() > 10.0)
+								LogF("[fps] %.1f fps over 10 s, worst frame %.0f ms", s_frames / 10.0, s_worst * 1000);
+							s_frames = 0; s_secs = 0; s_worst = 0.0;
+						}
+					}
 					if (hitches > 0 && !inEp && g_dipLines.fetch_add(1) < kMaxDipLines)
 						LogF("[dip] %d frames, %d over 25 ms, worst %.0f ms%s", frames, hitches, worst * 1000, movie);
 				}
@@ -476,7 +568,6 @@ namespace AliceMod::Probe
 	}
 
 	void GameFrame() { if (g_running.load()) BeatNow(g_game); }
-	std::atomic<bool> g_presented{ false };
 	bool Presented() { return g_presented.load(); }
 
 	void RenderFrame()

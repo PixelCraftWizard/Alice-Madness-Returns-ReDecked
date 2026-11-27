@@ -323,7 +323,7 @@ def shape_tag(cid, lines, dots, colour=(255, 255, 255), width=30):
     ys = [p[1] for l in lines for p in l] + [d[1] + r for d, r in dots] + [d[1] - r for d, r in dots]
     w = W(); rect(w, tw(min(xs) - 1), tw(max(xs) + 1), tw(min(ys) - 1), tw(max(ys) + 1))
     w.u(8, 1); w.u(8, 0); [w.u(8, c) for c in colour]
-    w.u(8, 1); w.u(16, width); [w.u(8, c) for c in colour]
+    w.u(8, 1); w.u(8, width & 0xFF); w.u(8, width >> 8); [w.u(8, c) for c in colour]  # LINESTYLE Width is a little-endian UI16
     w.u(4, 1); w.u(4, 1)
     def move(x, y, fill1, line):
         n = nbits(x, y); w.u(1, 0); w.u(1, 0); w.u(1, 1); w.u(1, 1); w.u(1, 0); w.u(1, 1)  # line, fill1, moveto
