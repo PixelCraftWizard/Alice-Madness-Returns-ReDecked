@@ -1,5 +1,7 @@
 # Alice: Madness Returns — ReDecked
 
+*Your favorite game modified to be a smooth experience for Steam Decks, with quality of life improvements that are meant to enhance the original artistic vision of the game.*
+
 A Steam Deck edition of [MadnessPatch](https://github.com/Wemino/MadnessPatch) for the Steam version of
 *Alice: Madness Returns*, with an extra layer of Deck-focused features (AliceMod).
 
