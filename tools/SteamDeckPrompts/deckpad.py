@@ -18,8 +18,14 @@ from deckart import write_tex
 LW, LH = 504.0, 474.0  # logical size of the image in the movie
 
 # ---- layout (logical px) -------------------------------------------------------------------------------------------
-S, X0, Y0 = 1.55, 21.0, 183.0  # Deck body is 298 x 117 mm
+# Every position below is in mm on the front face, measured from Valve's Steam Deck reference drawing
+# (gitlab.steamos.cloud/SteamHardware/SteamDeck, steamdeck_2d_20220202.pdf, sheet 1; CC BY-NC-SA 4.0), whose front view
+# is drawn upside down. Origin = the body's top-left corner; the body is 298.75 x 117.75 mm and symmetric about x = 149.375.
+BW, BH = 298.75, 117.75
+S = 1.5
+X0, Y0 = (LW - BW * S) / 2, 192.0
 def P(mx, my): return (X0 + mx * S, Y0 + my * S)
+def MX(mx): return BW - mx  # mirror to the right half
 
 def catmull(pts, closed=True, n=10):
     out = []; m = len(pts)
@@ -47,46 +53,73 @@ def circle(cx, cy, r, n=48, a0=0.0):
 
 def shift(pts, dx, dy): return [(x + dx, y + dy) for x, y in pts]
 def mirror(pts): return [(LW - x, y) for x, y in pts]
+def mm(pts): return [P(*q) for q in pts]
+def mmr(pts): return [P(MX(x), y) for x, y in pts]
 
-BODY = catmull([P(*q) for q in ((10, 1), (60, 0), (149, -0.6), (238, 0), (288, 1), (297, 12), (298, 50), (297, 86),
-                                (290, 108), (270, 117), (248, 115), (229, 106), (149, 105.5), (69, 106), (50, 115),
-                                (28, 117), (8, 108), (1, 86), (0, 50), (1, 12))], n=8)
-BEZEL = rrect(*P(70, 4), *P(228, 103.5), 9)
-SCREEN = rrect(*P(77, 9.5), *P(221, 98.5), 3)
-DPAD_C = P(20, 36); DA, DW = 10 * S, 3.6 * S  # arm length from centre, half width
-LS_C = P(50, 30); RS_C = P(248, 30); HOUSING, CAP = 11 * S, 8 * S
-ABXY_C = P(276, 36); ABXY_D, BTN_R = 10.5 * S, 5 * S
+# Silhouette, left half from the top centre down to the bottom centre (traced from the drawing every 2 mm). The top and
+# sides are straight; the bottom corners sweep in wide. Nothing hangs below the bottom edge: the grips are on the back.
+_LEFT = [(149.375, 0.0), (60, 0.0), (24, 0.1), (21.75, 0.25), (16, 0.9), (12, 2.25), (8.5, 4.25), (6.25, 6.25), (4.5, 8.25),
+         (3.25, 10.25), (2.25, 12.25), (1.25, 14.25), (0.5, 16.25), (0.15, 19), (0.0, 24), (0.0, 72), (0.25, 77),
+         (0.5, 81), (0.85, 85), (1.25, 88.5), (1.75, 91.5), (2.5, 94.5), (3.5, 97.5), (4.5, 100), (6.0, 103.5),
+         (7.6, 106.2), (9.6, 108.8), (12.0, 111.0), (15.0, 113.0), (19.0, 114.9), (24.25, 116.3), (30, 117.1),
+         (37.5, 117.5), (45, 117.75), (149.375, 117.75)]
+BODY = mm(_LEFT[1:-1]) + [P(MX(x), y) for x, y in reversed(_LEFT[1:-1])]
+
+GLASS = rrect(*P(62.75, 4.2), *P(BW - 62.75, 112.6), 1.5 * S)           # the black front glass
+DISPLAY = rrect(*P(69.6, 8.6), *P(BW - 69.6, 108.2), 0.6 * S)          # 7.4" 16:10 picture inside it
+DPAD_C = P(17.9, 19.4); DA, DW = 11.7 * S, 5.0 * S                      # arm length from centre, half width
+LS_C = P(46.5, 24.5); RS_C = P(MX(46.5), 24.5); HOUSING, RING, CAP, DISH = 14.6 * S, 12.5 * S, 9.4 * S, 6.9 * S
+ABXY_C = P(MX(17.9), 19.4); ABXY_D, BTN_R = 8.6 * S, 4.4 * S
 FACE = {'Y': (ABXY_C[0], ABXY_C[1] - ABXY_D), 'A': (ABXY_C[0], ABXY_C[1] + ABXY_D),
         'X': (ABXY_C[0] - ABXY_D, ABXY_C[1]), 'B': (ABXY_C[0] + ABXY_D, ABXY_C[1])}
-LPAD = rrect(*P(24, 61), *P(57, 94), 4 * S); RPAD = rrect(*P(241, 61), *P(274, 94), 4 * S)
-VIEW_C, MENU_C = P(50, 10), P(248, 10)
-STEAM_C, QAM_C = P(58, 101), P(240, 101)
+LPAD = rrect(*P(27.1, 41.2), *P(60.5, 74.25), 3.75 * S); RPAD = mirror(LPAD)
+VIEW_C, MENU_C = P(34.3, 7.5), P(MX(34.3), 7.5); SMALL_PILL = (9.4 * S, 3.5 * S)
+STEAM_C, QAM_C = P(51.8, 82.75), P(MX(51.8), 82.75); BIG_PILL = (16.9 * S, 6.5 * S)
+SPEAKER = mm([(40.9, 91.4), (61.5, 91.4), (61.5, 101.4), (47.0, 101.4)])
 
 def dpad_poly():
     cx, cy = DPAD_C; a, w = DA, DW
     return [(cx - w, cy - a), (cx + w, cy - a), (cx + w, cy - w), (cx + a, cy - w), (cx + a, cy + w), (cx + w, cy + w),
             (cx + w, cy + a), (cx - w, cy + a), (cx - w, cy + w), (cx - a, cy + w), (cx - a, cy - w), (cx - w, cy - w)]
 
-# exploded shoulder buttons (as the 360 art floats LT/LB above the pad)
-L2 = catmull([(74, 74), (72, 44), (78, 24), (96, 16), (114, 22), (121, 40), (120, 74), (97, 79)], n=10)
-L1 = catmull([(48, 118), (52, 100), (72, 91), (110, 88), (146, 92), (156, 104), (152, 120), (100, 116)], n=10)
-R2, R1 = mirror(L2), mirror(L1)
+def rounded(poly, r, n=4):
+    """Round every corner of a polygon (the D-pad's soft corners)."""
+    out = []; m = len(poly)
+    for i in range(m):
+        a, b, c = poly[i - 1], poly[i], poly[(i + 1) % m]
+        u = (a[0] - b[0], a[1] - b[1]); v = (c[0] - b[0], c[1] - b[1])
+        lu, lv = math.hypot(*u), math.hypot(*v); k = min(r, lu / 2, lv / 2)
+        p0 = (b[0] + u[0] / lu * k, b[1] + u[1] / lu * k); p2 = (b[0] + v[0] / lv * k, b[1] + v[1] / lv * k)
+        for j in range(n + 1):
+            t = j / n
+            out.append(((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * b[0] + t * t * p2[0],
+                        (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * b[1] + t * t * p2[1]))
+    return out
 
-# callouts: (dot centre, path starting at the dot's edge; the last leg is a ray that stops on the target outline)
+# Shoulders, on the top edge where they are on the Deck: the trigger (L2) stands up behind, the bumper (L1) wraps
+# over the top corner in front of it.
+L2 = catmull(mm([(9.5, 3.0), (9.8, -3.2), (12.8, -6.6), (19, -7.9), (28, -7.6), (34.5, -5.6), (37.2, -2.0), (37.4, 1.0),
+                 (24, 1.0)]), n=8)
+L1 = catmull(mm([(0.6, 13.5), (1.6, 8.0), (4.2, 3.6), (8.5, 0.0), (14, -2.4), (21, -3.6), (29, -3.9), (35, -3.4),
+                 (35.6, 0.2), (24, 0.35), (16, 1.0), (10.5, 3.0), (6.4, 6.0), (3.6, 9.6), (2.2, 14.0)]), n=6)
+R2, R1 = mirror(L2), mirror(L1)
+VOLUME = [rrect(*P(64.0, -1.3), *P(70.3, 0.2), 0.6 * S), rrect(*P(74.6, -1.3), *P(81.5, 0.2), 0.6 * S)]
+
+# callouts: (dot centre, path starting at the dot's edge; the last leg is a ray that stops on the target outline).
+# The labels stay where the game prints them; only the lines move.
 LEFT_X, RIGHT_X = 4.7, 500.1
 CALLOUTS = {
-    'L2': ((1.6, 48.6), [(LEFT_X, 48.6)], (1, 0), L2),
-    'L1': ((1.6, 103.6), [(LEFT_X, 103.6)], (1, 0), L1),
-    'LS': ((1.6, 278.7), [(LEFT_X, 278.7), (30, 278.7), (30, 214)], (1, 0), circle(*LS_C, HOUSING, 96)),
+    'L2': ((1.6, 48.6), [(LEFT_X, 48.6), (P(23, 0)[0], 48.6)], (0, 1), L2),
+    'L1': ((1.6, 103.6), [(LEFT_X, 103.6), (P(5, 0)[0], 103.6)], (0, 1), L1),
+    'LS': ((1.6, 278.7), [(LEFT_X, 278.7), (62.0, 278.7), (62.0, 247.0)], None, circle(*LS_C, HOUSING, 96)),
     'DPAD': ((2.0, 354.5), [(5.0, 355.1), (DPAD_C[0], 355.1)], (0, -1), dpad_poly()),
-    'R2': ((503.0, 47.8), [(RIGHT_X, 48.1)], (-1, 0), R2),
-    'R1': ((503.0, 103.0), [(RIGHT_X, 102.8)], (-1, 0), R1),
-    'Y': ((503.0, 174.4), [(RIGHT_X, 174.1), (FACE['Y'][0], 174.1)], (0, 1), circle(*FACE['Y'], BTN_R, 64)),
-    'B': ((503.0, 214.4), [(RIGHT_X, 214.1), (FACE['B'][0], 214.1)], (0, 1), circle(*FACE['B'], BTN_R, 64)),
-    'A': ((503.0, 256.1), [(RIGHT_X, 255.2)], (-1, 0), circle(*FACE['A'], BTN_R, 64)),
-    'X': ((503.0, 297.4), [(RIGHT_X, 297.1), (474, 297.1), (474, 270), (FACE['X'][0], 270)], (0, -1),
-          circle(*FACE['X'], BTN_R, 64)),
-    'RS': ((503.0, 355.4), [(RIGHT_X, 355.1), (380.5, 355.1), (380.5, 262)], None, circle(*RS_C, HOUSING, 96)),
+    'R2': ((503.0, 47.8), [(RIGHT_X, 48.1), (LW - P(23, 0)[0], 48.1)], (0, 1), R2),
+    'R1': ((503.0, 103.0), [(RIGHT_X, 102.8), (LW - P(5, 0)[0], 102.8)], (0, 1), R1),
+    'Y': ((503.0, 174.4), [(RIGHT_X, 174.1), (488.0, 174.1), (488.0, FACE['Y'][1])], (-1, 0), circle(*FACE['Y'], BTN_R, 64)),
+    'B': ((503.0, 214.4), [(RIGHT_X, 214.1), (492.0, 214.1), (492.0, FACE['B'][1])], (-1, 0), circle(*FACE['B'], BTN_R, 64)),
+    'A': ((503.0, 256.1), [(RIGHT_X, 255.2), (FACE['A'][0], 255.2)], (0, -1), circle(*FACE['A'], BTN_R, 64)),
+    'X': ((503.0, 297.4), [(RIGHT_X, 297.1), (FACE['X'][0] + 2.1, 297.1)], (0, -1), circle(*FACE['X'], BTN_R, 64)),
+    'RS': ((503.0, 355.4), [(RIGHT_X, 355.1), (375.0, 355.1), (375.0, 252.0)], None, circle(*RS_C, HOUSING, 96)),
 }
 
 def ray_hit(p, d, poly):
@@ -193,84 +226,100 @@ def text(x, y, s, size, weight='bold', family='DejaVu Serif', anchor='middle', s
                'letter-spacing="%.2f" fill="#000">%s</text>' % (x, y, family, weight, size, anchor, spacing, s))
 
 def draw():
-    # body: outline, inner grip contours, top bevel, shading along the lower edges
-    hatch(BODY, without=shift(BODY, -5, -8), angle=-55, gap=2.6, op=0.8)
-    hatch(BODY, without=shift(BODY, 4, -5), angle=35, gap=3.4, op=0.55, ragged=0.1)
+    # body: shading along the lower and outer edges, outline, the edge bevel, the seams where the grips meet the face
+    hatch(BODY, without=shift(BODY, -4, -7), angle=-55, gap=2.6, op=0.8)
+    hatch(BODY, without=shift(BODY, 3, -4), angle=35, gap=3.4, op=0.5, ragged=0.1)
     ink(BODY, w=2.3, passes=3)
-    ink(catmull([P(4, 62), P(6, 86), P(14, 103), P(30, 112), P(50, 110), P(64, 104)], closed=False), closed=False, w=1.2)
-    ink(catmull([P(294, 62), P(292, 86), P(284, 103), P(268, 112), P(248, 110), P(234, 104)], closed=False),
-        closed=False, w=1.2)
-    ink(catmull([P(14, 3.5), P(80, 2.5), P(149, 2.2), P(218, 2.5), P(284, 3.5)], closed=False), closed=False, w=1.0, passes=1)
-    # screen: bezel, glass with light hatching broken by a reflection band
-    ink(BEZEL, w=1.9)
-    hatch(SCREEN, without=[P(118, 9), P(140, 9), P(104, 99), P(82, 99)], angle=-35, gap=3.2, w=0.6, op=0.55)
-    ink(SCREEN, w=1.5)
-    # trackpads
+    bevel = [(24, 1.6), (16, 2.3), (11.5, 3.6), (7.6, 6.2), (4.8, 9.6), (2.9, 13.5), (1.7, 18), (1.3, 24), (1.3, 70),
+             (1.7, 82), (2.6, 90)]
+    for pts in (mm(bevel), mmr(bevel)): ink(catmull(pts, closed=False, n=6), closed=False, w=0.9, passes=1, amp=0.3)
+    seam = [(24, 1.6), (24, 20), (24, 45), (24.4, 66), (25.8, 79), (29, 88), (34, 96), (41, 103.5), (49.5, 109.5),
+            (57, 113.2), (62.75, 114.6)]
+    wedge = [(13.6, 112.5), (31.6, 93.0)]
+    wedge2 = [(17.6, 111.0), (33.6, 95.4)]
+    arc = [(17.6, 111.0), (28, 113.4), (42, 114.9), (62.75, 115.6)]
+    for side in (mm, mmr):
+        ink(catmull(side(seam), closed=False, n=6), closed=False, w=1.3)
+        ink(side(wedge), closed=False, w=1.1, passes=1)
+        ink(side(wedge2), closed=False, w=0.9, passes=1)
+        ink(catmull(side(arc), closed=False, n=6), closed=False, w=0.9, passes=1)
+        # the side of the grip, between the seam and the outer edge, in light hatching
+        outer = [q for q in _LEFT if q[0] < 24.5 and q[1] < 112.6]
+        grip = side(outer + [(13.6, 112.5), (31.6, 93.0)] + list(reversed(seam[:7])))
+        hatch(grip, angle=-55 if side is mm else -125, gap=3.2, w=0.55, op=0.35)
+    # top frame line and the bottom band under the screen
+    ink([P(24, 3.4), P(BW - 24, 3.4)], closed=False, w=0.9, passes=1, amp=0.2)
+    ink([P(62.75, 116.1), P(BW - 62.75, 116.1)], closed=False, w=0.9, passes=1, amp=0.2)
+    # volume buttons on the top edge
+    for v in VOLUME: ink(v, w=1.1, passes=1, amp=0.2)
+    # screen: dark glass border (dense hatching), the picture with light hatching broken by a reflection band
+    hatch(GLASS, without=DISPLAY, angle=-50, gap=1.5, w=0.7, op=0.9, cross=True)
+    ink(GLASS, w=1.9)
+    hatch(DISPLAY, without=mm([(118, 9), (142, 9), (108, 108), (84, 108)]), angle=-35, gap=3.2, w=0.6, op=0.55)
+    ink(DISPLAY, w=1.0, passes=1, amp=0.3)
+    # trackpads: square, soft corners, a raised rim
     for pad in (LPAD, RPAD):
         hatch(pad, without=shift(pad, -3, -3), angle=-45, gap=2.2, op=0.9)
         ink(pad, w=1.8)
         xs = [p[0] for p in pad]; ys = [p[1] for p in pad]
-        ink(rrect(min(xs) + 3, min(ys) + 3, max(xs) - 3, max(ys) - 3, 3 * S), w=0.8, passes=1, amp=0.3)
-    # sticks: housing ring, cap, concave dish
+        ink(rrect(min(xs) + 2.6, min(ys) + 2.6, max(xs) - 2.6, max(ys) - 2.6, 2.6 * S), w=0.8, passes=1, amp=0.3)
+    # sticks: the round well with its rings, the cap with its concave top
     for c in (LS_C, RS_C):
-        ring = circle(*c, HOUSING, 96)
-        hatch(ring, without=circle(c[0] - 2.5, c[1] - 3.5, HOUSING, 96), angle=-50, gap=2.0, op=0.9)
-        ink(ring, w=2.0)
-        cap = circle(c[0] - 0.6, c[1] - 0.8, CAP, 80)
-        SVG.append('<path d="%s" fill="#000" fill-opacity="0"/>' % d_of(cap, True))
+        well = circle(*c, HOUSING, 96)
+        hatch(well, without=circle(c[0] - 2.5, c[1] - 3.5, HOUSING, 96), angle=-50, gap=2.0, op=0.85)
+        ink(well, w=1.6)
+        ink(circle(*c, RING, 96), w=0.9, passes=1, amp=0.3)
+        cap = circle(c[0] - 0.5, c[1] - 0.7, CAP, 80)
         hatch(cap, without=circle(c[0] - 2.0, c[1] - 2.6, CAP - 0.5, 80), angle=40, gap=1.9, op=0.8)
-        ink(cap, w=1.7)
-        ink(circle(c[0] - 0.6, c[1] - 0.8, CAP * 0.62, 64), w=0.9, passes=1, amp=0.3)
-        for k in range(14):  # grip texture dots on the cap rim, like the stipple on the 360 sticks
-            a = 2 * math.pi * k / 14 + R.uniform(-0.1, 0.1); r = CAP * 0.82
-            x, y = c[0] - 0.6 + r * math.cos(a), c[1] - 0.8 + r * math.sin(a)
-            SVG.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#000" fill-opacity="0.75"/>' % (x, y, R.uniform(0.45, 0.7)))
-    # d-pad: cross in a round recess, arrow notches
-    ink(circle(*DPAD_C, DA + 3.5, 96), w=1.0, passes=1, amp=0.35)
-    dp = dpad_poly()
+        ink(cap, w=2.0)
+        ink(circle(c[0] - 0.5, c[1] - 0.7, DISH, 64), w=1.0, passes=1, amp=0.3)
+        for k in range(16):  # the textured rim of the cap
+            a = 2 * math.pi * k / 16 + R.uniform(-0.1, 0.1); r = (CAP + DISH) / 2
+            x, y = c[0] - 0.5 + r * math.cos(a), c[1] - 0.7 + r * math.sin(a)
+            SVG.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#000" fill-opacity="0.7"/>' % (x, y, R.uniform(0.4, 0.6)))
+    # d-pad: a wide cross with soft corners, arrow notches
+    dp = rounded(dpad_poly(), 1.6 * S)
     hatch(dp, without=shift(dp, -2, -2.5), angle=-50, gap=1.9, op=0.9)
     ink(dp, w=1.9)
     cx, cy = DPAD_C
     for ang in (0, 90, 180, 270):
-        a = math.radians(ang); ux, uy = math.cos(a), math.sin(a); vx, vy = -uy, ux; m = DA * 0.68
-        tri = [(cx + ux * (m + 2.6), cy + uy * (m + 2.6)), (cx + ux * m + vx * 2.2, cy + uy * m + vy * 2.2),
-               (cx + ux * m - vx * 2.2, cy + uy * m - vy * 2.2)]
+        a = math.radians(ang); ux, uy = math.cos(a), math.sin(a); vx, vy = -uy, ux; m = DA * 0.62
+        tri = [(cx + ux * (m + 2.8), cy + uy * (m + 2.8)), (cx + ux * m + vx * 2.4, cy + uy * m + vy * 2.4),
+               (cx + ux * m - vx * 2.4, cy + uy * m - vy * 2.4)]
         SVG.append('<path d="%s" fill="#000" fill-opacity="0.85"/>' % d_of(tri, True))
     # face buttons, lettered
     for k, c in FACE.items():
         b = circle(*c, BTN_R, 64)
-        hatch(b, without=circle(c[0] - 1.6, c[1] - 1.9, BTN_R, 64), angle=-50, gap=1.6, op=0.9)
-        ink(b, w=1.7)
-        text(c[0] + 0.2, c[1] + 3.6, k, 9.8)
-    # View / Menu, Steam / Quick Access
+        hatch(b, without=circle(c[0] - 1.5, c[1] - 1.8, BTN_R, 64), angle=-50, gap=1.6, op=0.9)
+        ink(b, w=1.6)
+        text(c[0] + 0.2, c[1] + 3.0, k, 8.2)
+    # View / Menu (small pills by the top edge), STEAM / Quick Access (larger pills below the trackpads)
     for c, glyph in ((VIEW_C, 'view'), (MENU_C, 'menu')):
-        pill = rrect(c[0] - 6.5, c[1] - 4.2, c[0] + 6.5, c[1] + 4.2, 3.6)
-        ink(pill, w=1.4)
-        if glyph == 'view':
-            ink(rrect(c[0] - 3.2, c[1] - 0.6, c[0] + 0.6, c[1] + 2.8, 0.7), w=0.9, passes=1, amp=0.15)
-            ink([(c[0] - 1.6, c[1] - 0.9), (c[0] - 1.6, c[1] - 2.6), (c[0] + 2.6, c[1] - 2.6), (c[0] + 2.6, c[1] + 1.0),
-                 (c[0] + 0.9, c[1] + 1.0)], closed=False, w=0.9, passes=1, amp=0.15)
+        w, h = SMALL_PILL
+        ink(rrect(c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2, h / 2), w=1.3)
+    for c, glyph in ((STEAM_C, 'steam'), (QAM_C, 'qam')):
+        w, h = BIG_PILL
+        ink(rrect(c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2, h / 2), w=1.5)
+        if glyph == 'steam': text(c[0], c[1] + 2.1, 'STEAM', 5.4, family='DejaVu Sans', spacing=0.2)
         else:
-            for dy in (-2.0, 0, 2.0):
-                ink([(c[0] - 3.0, c[1] + dy), (c[0] + 3.0, c[1] + dy)], closed=False, w=0.9, passes=1, amp=0.1)
-    st = rrect(STEAM_C[0] - 14.5, STEAM_C[1] - 4.6, STEAM_C[0] + 14.5, STEAM_C[1] + 4.6, 4.2)
-    ink(st, w=1.4); text(STEAM_C[0], STEAM_C[1] + 2.4, 'STEAM', 5.6, family='DejaVu Sans', spacing=0.2)
-    qa = rrect(QAM_C[0] - 8, QAM_C[1] - 4.6, QAM_C[0] + 8, QAM_C[1] + 4.6, 4.2)
-    ink(qa, w=1.4)
-    for dx in (-3.6, 0, 3.6):
-        SVG.append('<circle cx="%.2f" cy="%.2f" r="1.05" fill="#000"/>' % (QAM_C[0] + dx, QAM_C[1]))
-    # shoulder buttons, floated above like the 360 art, lettered L2/L1/R2/R1
-    for shape, name, side in ((L2, 'L2', 1), (L1, 'L1', 1), (R2, 'R2', -1), (R1, 'R1', -1)):
-        hatch(shape, without=shift(shape, 4 * side, -5), angle=-50 if side > 0 else -130, gap=2.2, op=0.85)
-        ink(shape, w=2.1, passes=3)
-        xs = [p[0] for p in shape]; ys = [p[1] for p in shape]
-        cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-        text(cx, cy + 5.4, name, 15)
-    # speaker grilles either side of the screen bottom
-    for gx in (64, 232):
-        for k in range(4):
-            x, y = P(gx + (k - 1.5) * 1.6, 103)
-            SVG.append('<circle cx="%.2f" cy="%.2f" r="0.6" fill="#000" fill-opacity="0.7"/>' % (x, y))
+            for dx in (-3.4, 0, 3.4):
+                SVG.append('<circle cx="%.2f" cy="%.2f" r="1.0" fill="#000"/>' % (c[0] + dx, c[1]))
+    # speaker grilles: three rows of slots in a slanted frame
+    for sp, side in ((SPEAKER, 1), (mirror(SPEAKER), -1)):
+        ink(sp, w=0.9, passes=1, amp=0.2)
+        for row, (y, x0, n) in enumerate(((93.2, 43.0, 4), (96.4, 45.0, 4), (99.6, 47.4, 3))):
+            for k in range(n):
+                xm = x0 + k * 3.9 + (0.6 if row == 1 else 0) + 1.55
+                cx, cy = P(xm if side > 0 else MX(xm), y)
+                SVG.append('<ellipse cx="%.2f" cy="%.2f" rx="%.2f" ry="%.2f" fill="#000" fill-opacity="0.8"/>'
+                           % (cx, cy, 1.45 * S, 0.65 * S))
+    # shoulders on the top edge: trigger behind, bumper in front
+    for trig, bump, side in ((L2, L1, 1), (R2, R1, -1)):
+        hatch(trig, without=shift(trig, 3 * side, -4), angle=-50 if side > 0 else -130, gap=2.0, op=0.85)
+        ink(trig, w=1.9, passes=3)
+        hatch(bump, without=shift(bump, 2 * side, -3), angle=-50 if side > 0 else -130, gap=1.8, op=0.9)
+        SVG.append('<path d="%s" fill="#d9cfbf" fill-opacity="0"/>' % d_of(bump, True))
+        ink(bump, w=1.9, passes=2)
 
 def build_svg():
     SVG.clear(); CLIPS.clear()
@@ -451,5 +500,29 @@ def main():
     vp = os.path.join(prev, 'page_preview.svg'); open(vp, 'w').write(''.join(pv))
     subprocess.run(['rsvg-convert', '-o', os.path.join(prev, 'page_preview.png'), vp], check=True)
 
+def preview(out):
+    """The drawing alone on the page (no game files needed): out/deckpad.svg, out/page_preview.png."""
+    os.makedirs(out, exist_ok=True)
+    sp = os.path.join(out, 'deckpad.svg'); open(sp, 'w').write(build_svg())
+    pp = os.path.join(out, 'deckpad_preview_raw.png')
+    subprocess.run(['rsvg-convert', '-w', '504', '-h', '474', '-o', pp, sp], check=True)
+    paths = callout_paths()
+    pv = ['<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1100" height="520" '
+          'viewBox="-290 -20 1100 520"><rect x="-290" y="-20" width="1100" height="520" fill="#2a2522"/>',
+          '<rect x="0" y="0" width="504" height="474" fill="#d9cfbf"/>',
+          '<image x="0" y="0" width="504" height="474" xlink:href="%s"/>' % os.path.abspath(pp)]
+    names = {'L2': 'Lock On', 'L1': 'Shrink (hold)', 'LS': 'Movement', 'DPAD': 'Toggle range weapon', 'R2': 'Fire range weapon',
+             'R1': 'Dodge', 'Y': 'Hobby horse', 'B': 'Clockbomb', 'A': 'Jump', 'X': 'Vorpal blade', 'RS': 'Camera'}
+    for k, (dot, pts) in paths.items():
+        pv.append('<path d="%s" fill="none" stroke="#fff" stroke-width="1.5"/>' % d_of(pts))
+        pv.append('<circle cx="%.1f" cy="%.1f" r="3.1" fill="#fff"/>' % dot)
+        left = dot[0] < 250
+        pv.append('<text x="%.1f" y="%.1f" fill="#fff" font-family="DejaVu Sans" font-size="15" text-anchor="%s">%s</text>'
+                  % (dot[0] - 12 if left else dot[0] + 12, dot[1] + 5, 'end' if left else 'start', names[k]))
+    pv.append('</svg>')
+    vp = os.path.join(out, 'page_preview.svg'); open(vp, 'w').write(''.join(pv))
+    subprocess.run(['rsvg-convert', '-o', os.path.join(out, 'page_preview.png'), vp], check=True)
+
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--preview']: preview(sys.argv[2])
+    else: main()
