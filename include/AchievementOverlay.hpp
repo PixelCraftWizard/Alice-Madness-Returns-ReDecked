@@ -455,6 +455,8 @@ namespace AchievementOverlay
     }
 
     // Icon loading: PNG -> BGRA pixels (WIC) -> engine Texture2D
+    inline bool DecodePngWith(IWICImagingFactory* factory, const char* path, int targetSize, std::vector<uint8_t>& outPixels, int& outW, int& outH);
+
     inline bool DecodePngToBgra(const char* path, int targetSize, std::vector<uint8_t>& outPixels, int& outW, int& outH)
     {
         static bool s_comInit = false;
@@ -465,14 +467,18 @@ namespace AchievementOverlay
             s_comInit = true;
         }
 
-        wchar_t wpath[MAX_PATH];
-        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, MAX_PATH) == 0)
+        static IWICImagingFactory* factory = nullptr;
+        if (!factory && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         {
             return false;
         }
+        return DecodePngWith(factory, path, targetSize, outPixels, outW, outH);
+    }
 
-        static IWICImagingFactory* factory = nullptr;
-        if (!factory && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+    inline bool DecodePngWith(IWICImagingFactory* factory, const char* path, int targetSize, std::vector<uint8_t>& outPixels, int& outW, int& outH)
+    {
+        wchar_t wpath[MAX_PATH];
+        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, MAX_PATH) == 0)
         {
             return false;
         }
@@ -691,10 +697,48 @@ namespace AchievementOverlay
         return tex;
     }
 
+    // AliceMod: the 44 icons used to be decoded (WIC) on the game thread by the first PostRender, which is the
+    // main menu appearing: a 250-290 ms freeze there. They are decoded on a thread at start instead; the game thread
+    // only makes the engine textures from the ready pixels.
+    struct PreIcon { std::vector<uint8_t> px; int w = 0, h = 0; bool ok = false; };
+    inline std::vector<PreIcon> g_preIcons;
+    inline std::atomic<bool> g_preIconsDone{ false };
+    inline std::atomic<bool> g_preIconsStarted{ false };
+
+    inline void PreDecodeIcons()
+    {
+        if (g_preIconsStarted.exchange(true)) return;
+        std::thread([] {
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IWICImagingFactory* factory = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+            {
+                const std::string dir = SystemHelper::GetModulePath() + "\\achievements\\img\\";
+                for (int i = 0; ; i++)
+                {
+                    const std::string p = dir + std::to_string(i) + ".png";
+                    if (GetFileAttributesA(p.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+                    PreIcon ic;
+                    ic.ok = DecodePngWith(factory, p.c_str(), kIconTextureSize, ic.px, ic.w, ic.h);
+                    g_preIcons.push_back(std::move(ic));
+                }
+                factory->Release();
+            }
+            if (SUCCEEDED(co)) CoUninitialize();
+            g_preIconsDone = true;
+        }).detach();
+    }
+
     inline void LoadAchievements()
     {
         if (g_achievementsLoaded)
             return;
+        if (g_preIconsStarted.load())
+        {
+            // started ~15 s earlier at load; wait briefly if it somehow is not done
+            for (int i = 0; i < 2000 && !g_preIconsDone.load(); i++) Sleep(1);
+            if (!g_preIconsDone.load()) return; // try again next frame
+        }
 
         g_achievementsLoaded = true;
 
@@ -712,7 +756,14 @@ namespace AchievementOverlay
             {
                 std::vector<uint8_t> pixels;
                 int w = 0, h = 0;
-                if (DecodePngToBgra(p.c_str(), kIconTextureSize, pixels, w, h))
+                bool decoded = false;
+                if (g_preIconsDone.load() && i < (int)g_preIcons.size())
+                {
+                    PreIcon& ic = g_preIcons[i];
+                    decoded = ic.ok; pixels.swap(ic.px); w = ic.w; h = ic.h;
+                }
+                else decoded = DecodePngToBgra(p.c_str(), kIconTextureSize, pixels, w, h);
+                if (decoded)
                 {
                     t.tex = CreateEngineTexture(pixels, w, h);
                     if (t.tex)

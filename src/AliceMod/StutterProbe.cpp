@@ -376,7 +376,38 @@ namespace AliceMod::Probe
 			std::map<std::string, int> stacks;
 			std::map<uintptr_t, int> incl;
 			CpuMap cpu0;
+			// the engine's worker threads, by start address: the async loader (exe+FFF80) and the pool (exe+FFD50)
+			struct Worker { HANDLE h; std::string label; std::map<std::string, int> stacks; int samples = 0; };
+			std::map<DWORD, Worker> workers;
+			double nextScan = 0;
 		} g_boot;
+
+		void BootScanWorkers()
+		{
+			using QueryInfo = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+			static QueryInfo q = (QueryInfo)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+			const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+			HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+			if (snap == INVALID_HANDLE_VALUE) return;
+			THREADENTRY32 te{ sizeof(te) };
+			for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+			{
+				if (te.th32OwnerProcessID != GetCurrentProcessId() || g_boot.workers.count(te.th32ThreadID)) continue;
+				HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+				if (!h) continue;
+				PVOID start = nullptr;
+				const char* label = nullptr;
+				if (q && q(h, 9, &start, sizeof(start), nullptr) == 0)
+				{
+					if ((uintptr_t)start == exe + 0xFFF80) label = "loader";
+					else if ((uintptr_t)start == exe + 0xFFD50) label = "pool";
+				}
+				if (!label) { CloseHandle(h); continue; }
+				char buf[32]; snprintf(buf, sizeof(buf), "%s#%lu", label, te.th32ThreadID);
+				g_boot.workers[te.th32ThreadID] = { h, buf };
+			}
+			CloseHandle(snap);
+		}
 
 		void BootWatch(double now)
 		{
@@ -415,11 +446,34 @@ namespace AliceMod::Probe
 					cl += buf;
 				}
 				LogF("[boot]   cpu: %s", cl.c_str());
+				for (auto& [tid, w] : b.workers)
+				{
+					if (w.samples < 20) continue;
+					int busy = 0;
+					for (auto& [sig, n] : w.stacks) if (sig.rfind("ntdll.dll", 0) != 0) busy += n; // leaf outside ntdll = running
+					LogF("[boot] worker %s: %d samples, %d%% with the leaf outside ntdll (running)", w.label.c_str(), w.samples, busy * 100 / w.samples);
+					std::vector<std::pair<int, std::string>> v2;
+					for (auto& [k, n] : w.stacks) v2.push_back({ n, k });
+					std::sort(v2.rbegin(), v2.rend());
+					for (int i = 0; i < (int)v2.size() && i < 5; i++)
+						LogF("[boot]   %s %3d%%: %s", w.label.c_str(), v2[i].first * 100 / w.samples, v2[i].second.c_str());
+				}
+				for (auto& [tid, w] : b.workers) CloseHandle(w.h);
+				b.workers.clear();
 				b.stacks.clear(); b.incl.clear();
 				return;
 			}
+			if (now >= b.nextScan) { b.nextScan = now + 0.5; BootScanWorkers(); }
 			if (now < b.next || !g_mainH) return;
 			b.next = now + 0.010;
+			for (auto& [tid, w] : b.workers)
+			{
+				Sample ws;
+				if (!Capture(w.h, ws)) continue;
+				ws.n = std::min(ws.n, 6);
+				w.stacks[Signature(ws)]++;
+				w.samples++;
+			}
 			Sample smp;
 			if (!Capture(g_mainH, smp)) return;
 			b.samples++;
@@ -481,7 +535,7 @@ namespace AliceMod::Probe
 						if (s_secs >= 10)
 						{
 							if (s_frames > 0 && now - g_movieAt.load() > 10.0)
-								LogF("[fps] %.1f fps over 10 s, worst frame %.0f ms", s_frames / 10.0, s_worst * 1000);
+								LogF("[fps] %.1f fps over 10 s, %s", s_frames / 10.0, s_worst > 0 ? (std::string("worst frame ") + std::to_string((int)(s_worst * 1000)) + " ms").c_str() : "no frame over 25 ms");
 							s_frames = 0; s_secs = 0; s_worst = 0.0;
 						}
 					}

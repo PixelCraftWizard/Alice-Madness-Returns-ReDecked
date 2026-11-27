@@ -14,6 +14,8 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <shared_mutex>
 
 #pragma comment(lib, "winmm.lib")
 
@@ -48,13 +50,15 @@ namespace AliceMod
 			double matchDisplay = 1.0; // at start: resolution + frame cap from the screen's current mode
 			double renderScale = 0.0;  // % of the output resolution the 3D scene renders at; 0 = auto
 			double physx = 0.0;        // the engine's PhysXLevel (0 off/low, 1 medium, 2 high); not an [AliceMod] key
+			double mallocSpin = 4000;  // spin count for the engine's malloc lock (0 = the game's default, no spinning)
+			double introMinShow = 0.8; // s each startup logo stays on screen (from its first frame) before a press stops it
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
 		const Key kKeys[] = {
 			{ "FieldOfView", &g_cfg.fov, -20, 40 },
 			{ "UnlockSound", &g_cfg.sound, 0, 1 },
-			{ "UnlockVibration", &g_cfg.vibration, 0, 1 },
+			{ "UnlockVibration", &g_cfg.vibration, 0, 2 }, // 0 off, 1 full pattern, 2 light tap
 			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
 			{ "HoldBFastForward", &g_cfg.ff, 0, 1 },
 			{ "FastForwardSpeed", &g_cfg.ffSpeed, 2, 8 },
@@ -67,6 +71,8 @@ namespace AliceMod
 			{ "DisableScaleformAMP", &g_cfg.noAmp, 0, 1 },
 			{ "MatchDisplay", &g_cfg.matchDisplay, 0, 1 },
 			{ "RenderScale", &g_cfg.renderScale, 0, 100 },
+			{ "MallocLockSpin", &g_cfg.mallocSpin, 0, 100000 },
+			{ "IntroMinShow", &g_cfg.introMinShow, 0.2, 3 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -565,13 +571,27 @@ namespace AliceMod
 			SendRumble(0, 0, 0);
 		}
 
+		// Light: one short, soft tap on the sound's last note, for controllers with strong motors (an Xbox/PlayStation
+		// pad in a hand), where the full pattern feels like a lot.
+		void LightTap(double at)
+		{
+			const double start = Now();
+			g_rumbleUntil = start + at + 0.3;
+			const double wait = start + at - Now();
+			if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+			SendRumble(0x5800, 0x2000, 55);
+			std::this_thread::sleep_for(std::chrono::milliseconds(55));
+			SendRumble(0, 0, 0);
+		}
+
 		void PlayFeedback(const char* why)
 		{
 			const int style = std::clamp((int)g_cfg.toastStyle, 0, 5);
 			const bool sound = g_cfg.sound != 0, vibe = g_cfg.vibration != 0;
 			const std::wstring file = sound ? DropInWav(style) : L"";
 			Log("[unlock] %s: %ls sound %s%s, vibration %s (%s)", why, CueFor(style).key, sound ? "on" : "off",
-				file.empty() ? "" : " (recording)", vibe ? "on" : "off", ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
+				file.empty() ? "" : " (recording)", !vibe ? "off" : g_cfg.vibration >= 2 ? "light tap" : "full",
+				ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
 			if (sound)
 			{
 				if (!file.empty())
@@ -584,7 +604,8 @@ namespace AliceMod
 				std::vector<double> notes;
 				const Cue& c = CueFor(style);
 				for (const Voice& v : c.voices) if (v.amp >= 0.5) notes.push_back(v.at);
-				std::thread(VibrationPattern, notes).detach();
+				if (g_cfg.vibration >= 2) std::thread(LightTap, notes.empty() ? 0.0 : notes.back()).detach();
+				else std::thread(VibrationPattern, notes).detach();
 			}
 		}
 
@@ -652,21 +673,37 @@ namespace AliceMod
 		}
 		uintptr_t Va(uintptr_t va) { return Addresses::g_moduleBase + (va - 0x400000); }
 
+		// Each logo is seen before a press can stop it: a press counts from IntroMinShow after the movie's first tick
+		// with its Bink open (its first frame). An earlier press waits for that moment, so spamming shows every logo
+		// for that long. The 00:57 log had EA stopped 0.05 s in, before its first frame was on screen.
+		int g_shownSeq = 0;
+		double g_shownAt = 0.0;
+
 		void __fastcall MovieTick_Own(void* movie, void*, float dt)
 		{
 			g_movieTickAt = Now();
+			uint8_t* m = (uint8_t*)movie;
+			const bool open = *(void**)(m + 0x54) != nullptr;
+			if (open && g_shownSeq != g_introSeq.load()) { g_shownSeq = g_introSeq.load(); g_shownAt = Now(); }
 			const int want = g_skipRequestSeq.load();
 			if (want != 0)
 			{
-				uint8_t* m = (uint8_t*)movie;
-				const bool fresh = Now() - g_skipRequestAt.load() < 3.0;
-				if (want == g_introSeq.load() && fresh && g_introActive.load() && *(void**)(m + 0x54) != nullptr)
+				const bool fresh = Now() - g_skipRequestAt.load() < 6.0;
+				const bool seen = g_shownSeq == want && Now() - g_shownAt >= g_cfg.introMinShow;
+				if (want == g_introSeq.load() && fresh && g_introActive.load() && open && !seen)
+				{
+					// not on screen long enough yet: keep the request
+				}
+				else if (want == g_introSeq.load() && fresh && g_introActive.load() && open)
 				{
 					g_skipRequestSeq = 0;
 					const int index = *(int*)(m + 0x8C), count = *(int*)(m + 0x84);
+					wchar_t name[64];
+					wcsncpy_s(name, g_introName, _TRUNCATE);
+					const double ms = (Now() - g_skipRequestAt.load()) * 1000;
 					g_movieStop(movie, 1);
-					Log("[intro] skipped %ls on the movie thread %.0f ms after the press (playlist %d of %d)",
-						g_introName, (Now() - g_skipRequestAt.load()) * 1000, index, count);
+					Log("[intro] skipped %ls on the movie thread %.0f ms after the press, %.2f s after its first frame (playlist %d of %d)",
+						name, ms, Now() - g_shownAt, index, count);
 				}
 				else if (!fresh || want != g_introSeq.load())
 					g_skipRequestSeq = 0; // that movie already ended
@@ -699,6 +736,139 @@ namespace AliceMod
 				g_tickables();
 			}
 			return r;
+		}
+
+		// GMalloc (exe global 0x13EF938) is an FMallocThreadSafeProxy (vtable 0x12C9950): every allocation in the
+		// game takes one CRITICAL_SECTION at proxy+0xC (TryEnter, then Enter) around the real allocator. The launch
+		// profile had the main thread blocked in that Enter 14% of the 15.4 s to the first frame, against the async
+		// loading and decompression threads. With no spin count every contended Enter sleeps in the kernel and is
+		// woken again (a Wine futex wait + wake per allocation); a spin count lets the waiter spin through the few
+		// hundred nanoseconds the holder needs.
+		void SpinMallocLock()
+		{
+			if (g_cfg.mallocSpin <= 0 || Addresses::g_build != GameBuild::Current) return;
+			std::thread([] {
+				for (int i = 0; i < 1200; i++)
+				{
+					uint8_t* proxy = *(uint8_t**)Va(0x13EF938);
+					if (proxy && *(uintptr_t*)proxy == Va(0x12C9950))
+					{
+						const DWORD old = SetCriticalSectionSpinCount((LPCRITICAL_SECTION)(proxy + 0xC), (DWORD)g_cfg.mallocSpin);
+						Log("[malloc] engine malloc lock spin count %lu -> %d", old, (int)g_cfg.mallocSpin);
+						return;
+					}
+					Sleep(i < 100 ? 1 : 50);
+				}
+				Log("[malloc] engine malloc proxy not found: lock left as it is");
+			}).detach();
+		}
+
+		// ---- Launch file-open trace ----------------------------------------------------------------------------------
+		// The launch profile had the main thread inside NtCreateFile (CreateFileW from exe+688BA) in ~12% of samples.
+		// Every CreateFileW until the engine loop's first tick is timed here and summed up once as [files] lines.
+		struct OpenRec { std::wstring path; double ms; bool ok; DWORD tid; };
+		std::mutex g_openMutex;
+		std::vector<OpenRec> g_opens;
+		std::atomic<bool> g_openTrace{ true };
+		safetyhook::InlineHook g_createFileHook;
+		DWORD g_mainTid = 0;
+
+		// Missing localization files. UE3's Localize() retries every .INT file it doesn't find on every lookup: the 01:01
+		// trace had 21,416 CreateFileW calls before the engine loop, 21,037 of them misses like
+		// Localization\INT\SFX_Dollmaker.INT (882 times in each of 4 folders), 2.05 s on the main thread. A file
+		// found missing under a Localization folder is remembered, and the next read-only open of it fails at once
+		// with the same error (the install's .INT files don't appear while the game runs).
+		std::shared_mutex g_missMutex;
+		std::unordered_set<std::wstring> g_missing;
+		std::atomic<int> g_missHits{ 0 };
+
+		bool LocalizationPath(const std::wstring& lower)
+		{
+			return lower.find(L"\\localization\\") != std::wstring::npos;
+		}
+
+		HANDLE WINAPI CreateFileW_Own(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl)
+		{
+			std::wstring lower;
+			const bool cacheable = name && disp == OPEN_EXISTING && !(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA));
+			if (cacheable)
+			{
+				lower = name;
+				for (auto& c : lower) c = towlower(c);
+				if (LocalizationPath(lower))
+				{
+					std::shared_lock<std::shared_mutex> lk(g_missMutex);
+					if (g_missing.count(lower)) { g_missHits++; SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE_VALUE; }
+				}
+				else lower.clear();
+			}
+			if (!g_openTrace.load())
+			{
+				HANDLE h = g_createFileHook.stdcall<HANDLE>(name, access, share, sa, disp, flags, tmpl);
+				const DWORD err = GetLastError();
+				if (h == INVALID_HANDLE_VALUE && !lower.empty() && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND))
+				{
+					std::unique_lock<std::shared_mutex> lk(g_missMutex);
+					g_missing.insert(lower);
+				}
+				SetLastError(err);
+				return h;
+			}
+			LARGE_INTEGER a, b, f;
+			QueryPerformanceCounter(&a);
+			HANDLE h = g_createFileHook.stdcall<HANDLE>(name, access, share, sa, disp, flags, tmpl);
+			const DWORD err = GetLastError();
+			if (h == INVALID_HANDLE_VALUE && !lower.empty() && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND))
+			{
+				std::unique_lock<std::shared_mutex> lk(g_missMutex);
+				g_missing.insert(lower);
+			}
+			QueryPerformanceCounter(&b); QueryPerformanceFrequency(&f);
+			{
+				std::lock_guard<std::mutex> lk(g_openMutex);
+				if (g_opens.size() < 200000)
+					g_opens.push_back({ name ? name : L"(null)", (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart, h != INVALID_HANDLE_VALUE, GetCurrentThreadId() });
+			}
+			SetLastError(err);
+			return h;
+		}
+
+		void ReportOpens()
+		{
+			if (!g_openTrace.exchange(false)) return;
+			std::vector<OpenRec> v;
+			{ std::lock_guard<std::mutex> lk(g_openMutex); v.swap(g_opens); }
+			double total = 0, failMs = 0, mainMs = 0; int fails = 0, mainN = 0;
+			std::unordered_map<std::wstring, std::pair<int, double>> per;
+			for (auto& r : v)
+			{
+				total += r.ms;
+				if (!r.ok) { fails++; failMs += r.ms; }
+				if (r.tid == g_mainTid) { mainN++; mainMs += r.ms; }
+				auto& e = per[r.path]; e.first++; e.second += r.ms;
+			}
+			Log("[files] %zu CreateFileW calls until the engine loop: %.0f ms in all; %d failed (%.0f ms); %d on the main thread (%.0f ms); %zu distinct paths; %d missing localization files answered from memory",
+				v.size(), total, fails, failMs, mainN, mainMs, per.size(), g_missHits.load());
+			std::vector<std::pair<double, std::wstring>> top;
+			for (auto& [k, e] : per) top.push_back({ e.second, k });
+			std::sort(top.rbegin(), top.rend());
+			for (size_t i = 0; i < top.size() && i < 15; i++)
+				Log("[files]   %6.1f ms x%d %ls", top[i].first, per[top[i].second].first, top[i].second.c_str());
+			std::vector<std::pair<int, std::wstring>> most;
+			for (auto& [k, e] : per) most.push_back({ e.first, k });
+			std::sort(most.rbegin(), most.rend());
+			for (size_t i = 0; i < most.size() && i < 8; i++)
+				Log("[files]   opened %d times: %ls", most[i].first, most[i].second.c_str());
+			int shown = 0;
+			for (auto& r : v) if (!r.ok && shown < 12) { Log("[files]   failed %.2f ms: %ls", r.ms, r.path.c_str()); shown++; }
+		}
+
+		void TraceOpens()
+		{
+			g_openTrace = g_cfg.probe != 0;
+			g_mainTid = GetCurrentThreadId();
+			g_createFileHook = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateFileW", &CreateFileW_Own);
+			if (!g_createFileHook) { g_openTrace = false; Log("[files] CreateFileW trace hook failed"); }
 		}
 
 		void HookMoviePlayer()
@@ -743,15 +913,17 @@ namespace AliceMod
 			return pid == GetCurrentProcessId();
 		}
 
+		WORD g_heldSdl = 0, g_heldGame = 0; // last sources, for the press log
 		WORD IntroHeld()
 		{
 			WORD held = 0;
+			g_heldSdl = g_heldGame = 0;
 			XINPUT_STATE st{};
 			DWORD r = ERROR_DEVICE_NOT_CONNECTED;
 			if (UseSDLControllerInput) r = ControllerHelper::PollController(&st, InvertABXYButtons, InvertShoulderTriggers);
 			else if (g_xinputGet) r = g_xinputGet.stdcall<DWORD>(0, &st);
-			if (r == ERROR_SUCCESS) held |= st.Gamepad.wButtons & kSkipButtons;
-			if (Now() - g_gameHeldAt.load() < 0.1) held |= g_gameHeld.load() & kSkipButtons;
+			if (r == ERROR_SUCCESS) { g_heldSdl = st.Gamepad.wButtons; held |= st.Gamepad.wButtons & kSkipButtons; }
+			if (Now() - g_gameHeldAt.load() < 0.1) { g_heldGame = g_gameHeld.load(); held |= g_gameHeld.load() & kSkipButtons; }
 			if (OurWindowFocused() && ((GetAsyncKeyState(VK_RETURN) | GetAsyncKeyState(VK_SPACE) | GetAsyncKeyState(VK_ESCAPE)) & 0x8000))
 				held |= 0x8000; // keyboard, as a button bit no pad uses here
 			return held;
@@ -761,6 +933,7 @@ namespace AliceMod
 		void IntroWatch()
 		{
 			WORD prev = IntroHeld(); // a button already held is not a press
+			Log("[intro] watching for presses (pad %04X, game pad %04X at start)", g_heldSdl, g_heldGame);
 			int seq = g_introSeq.load();
 			while (g_introActive.load())
 			{
@@ -773,8 +946,9 @@ namespace AliceMod
 				{
 					const bool handled = (bool)g_movieTickHook;
 					if (handled) { g_introSkipUsed = true; RequestSkip(); }
-					Log("[intro] press on %ls (%s, after %.2f s)%s", g_introName, (pressed & 0x8000) ? "keyboard" : "pad",
-						Now() - g_introStart.load(), handled ? "" : ": no movie hook, left to the game");
+					Log("[intro] press on %ls (%s, after %.2f s; pad %04X, game pad %04X, new %04X)%s", g_introName,
+						(pressed & 0x8000) ? "keyboard" : "pad", Now() - g_introStart.load(), g_heldSdl, g_heldGame, pressed,
+						handled ? "" : ": no movie hook, left to the game");
 				}
 				Sleep(10);
 			}
@@ -835,8 +1009,10 @@ namespace AliceMod
 				  0, 6, 1, L"", { L"Style default", L"Top left", L"Top centre", L"Top right", L"Bottom left", L"Bottom centre",
 				  L"Bottom right" } },
 				{ Kind::Toggle, L"Unlock sound", &g_cfg.sound, L"The chosen style's unlock sound. A recording placed in Achievements\\sounds (alice, x360, xone, ps3, ps4, ps5 .wav) plays instead of the built-in one." },
-				{ Kind::Toggle, L"Unlock vibration", &g_cfg.vibration,
-				  L"A short controller pulse, timed to the unlock sound, with every popup style." },
+				{ Kind::Choice, L"Unlock vibration", &g_cfg.vibration,
+				  L"Full: taps timed to the unlock sound, then a long fading pulse (made for the Deck's own motors). "
+				  L"Light tap: one short, soft tap, for an Xbox or PlayStation controller.",
+				  0, 2, 1, L"", { L"Off", L"Full", L"Light tap" } },
 				{ Kind::Action, L"Test unlock popup", nullptr,
 				  L"Shows a sample popup in the chosen style and place, with the chime and vibration (whichever are on), "
 				  L"without unlocking anything." },
@@ -848,8 +1024,8 @@ namespace AliceMod
 				  L"How many times faster the game runs while you hold B.", 2, 8, 1, L"%.0fx" },
 				{ Kind::Header, L"Startup" },
 				{ Kind::Toggle, L"Skip intros with a press", &g_cfg.introSkip,
-				  L"Each press of Start or A skips the logo movie on screen: one movie per press, so spamming shows each "
-				  L"one for a split second. Takes effect the next time the game starts." },
+				  L"Each press of Start or A skips the logo movie on screen once it has shown for a moment: one movie per "
+				  L"press, so spamming still shows every logo briefly. Takes effect the next time the game starts." },
 				{ Kind::Header, L"Diagnostics" },
 				{ Kind::Toggle, L"Log stutters", &g_cfg.probe,
 				  L"Writes what the game was doing during each hitch or frozen loading screen to AliceMod.log. "
@@ -1409,8 +1585,11 @@ namespace AliceMod
 		LoadSettings();
 		ConfigureDXVK();
 		DisableAmp();
+		TraceOpens(); // the missing-localization cache always; the timing trace with LogStutters
 		HookMoviePlayer();
+		SpinMallocLock();
 		MatchDisplay();
+		if (AchievementSupport) AchievementOverlay::PreDecodeIcons();
 		AchievementOverlay::g_onToast = &OnUnlock;
 		Log("[alice] AliceMod loaded: FOV %+.0f, unlock sound %d, "
 			"unlock vibration %d, SDL input %d", g_cfg.fov, (int)g_cfg.sound,
@@ -1563,6 +1742,7 @@ namespace AliceMod
 	{
 		Probe::GameFrame();
 		g_lastTickAt = Now();
+		if (g_openTrace.load()) ReportOpens();
 
 		if (const int want = g_physxWanted.exchange(-1); want >= 0 && g_State.AliceEngine)
 		{

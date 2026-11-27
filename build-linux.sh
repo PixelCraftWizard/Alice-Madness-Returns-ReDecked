@@ -37,7 +37,7 @@ for f in $SOURCES; do
 done
 for p in "${pids[@]}"; do wait "$p"; done
 
-"$LLVM/lld-link" /dll /machine:x86 /subsystem:windows /out:"$OUT/dinput8.dll" /def:"$SRC/src/dinput8.def" \
+"$LLVM/lld-link" /dll /machine:x86 /subsystem:windows /out:"$OUT/dinput8.dll" /map:"$OUT/dinput8.map" /def:"$SRC/src/dinput8.def" \
   /libpath:"$SDK/crt/lib/x86" /libpath:"$SDK/sdk/lib/um/x86" /libpath:"$SDK/sdk/lib/ucrt/x86" /libpath:"$SRC/lib" \
   /opt:ref /opt:icf "${OBJS[@]}" winmm.lib imm32.lib version.lib setupapi.lib user32.lib kernel32.lib gdi32.lib \
   ole32.lib oleaut32.lib advapi32.lib shell32.lib uuid.lib
