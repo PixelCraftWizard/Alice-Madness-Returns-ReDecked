@@ -38,7 +38,7 @@ namespace AliceMod
 			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
 			double ff = 1.0;           // hold B for 2 s to run the game faster
 			double ffSpeed = 8.0;      // x, 2..8
-			double probe = 1.0;        // stutter probe (StutterProbe.cpp), read at start
+			double probe = 0.0;        // stutter probe (StutterProbe.cpp), read at start; off: its sampling slows the launch
 			double toastStyle = 6.0;   // AchievementOverlay::g_toastStyle (6 = Steam's own toast)
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
@@ -686,13 +686,14 @@ namespace AliceMod
 		}
 
 		std::atomic<double> g_deathAt{ 0.0 };
-		// Only a real death: Alice in play with no health left. Continue / Load Checkpoint also passes the controller
-		// through its Dead state (the 04:28 log: "died" on the title screen, 0.2 s before Chapter1 loaded).
+		// Only a real death: Alice in play, not on the title map, not right after a load. Continue / Load Checkpoint also
+		// passes the controller through its Dead state, on the title map (the 04:28 and 04:46 logs). Health is no test:
+		// a fall kills with health left (04:47:03, the death particles followed 0.19 s later).
 		bool ReallyDead(const char* how)
 		{
 			AAlicePlayerController* pc = g_State.AlicePlayerController;
 			AAlicePawn* pawn = pc ? pc->MyAlicePawn : nullptr;
-			const char* no = !pc ? "no controller" : !pawn ? "no pawn" : pawn->Health > 0 ? "health above 0"
+			const char* no = !pc ? "no controller" : !pawn ? "no pawn" : g_feIsEntry ? "title map"
 				: InFrontEnd(pc->WorldInfo, pc) ? "front end" : Now() - g_mapChangedAt.load() < 3.0 ? "map just loaded" : nullptr;
 			if (no)
 			{
@@ -1119,8 +1120,9 @@ namespace AliceMod
 				  L"Cutscenes use the game's own view, so a wide field of view does not show past the edges of the "
 				  L"scenery. Gameplay keeps the field of view above." },
 				{ Kind::Choice, L"Button prompts", &g_cfg.prompts,
-				  L"Which controller's buttons the game shows. Steam Deck: dark A/B/X/Y and L1/R1/L2/R2, takes effect "
-				  L"the next time the game starts (the others change at once).",
+				  L"Which controller's buttons the game shows, on the prompts and the Controls page: Xbox 360 and PS3 use "
+				  L"the game's own art (its 360 and PS3 controller drawings). Switching to or from Steam Deck takes effect "
+				  L"the next time the game starts; the others change at once.",
 				  0, 3, 1, L"", { L"Auto", L"Xbox 360", L"PlayStation 3", L"Steam Deck" } },
 				{ Kind::Toggle, L"Match the display", &g_cfg.matchDisplay,
 				  L"At start the game takes the screen's own resolution and refresh rate as its frame cap: the Deck's "
@@ -1190,7 +1192,7 @@ namespace AliceMod
 				{ Kind::Header, L"Diagnostics" },
 				{ Kind::Toggle, L"Log stutters", &g_cfg.probe,
 				  L"Writes what the game was doing during each hitch or frozen loading screen to AliceMod.log. "
-				  L"Takes effect the next time the game starts." },
+				  L"For tracking down problems only: its sampling slows the game's launch. Next start." },
 			};
 			return items;
 		}
@@ -1885,7 +1887,10 @@ namespace AliceMod
 	{
 		if (function && function == g_deadBegin) OnAliceDeath("Dead state");
 		if (function && function == g_deathParticles)
-			Log("[haptics] death particles + DeathSoundFX, %.2f s after the death", Now() - g_deathAt.load());
+		{
+			Log("[haptics] death particles + DeathSoundFX, %.2f s after the Dead state", Now() - g_deathAt.load());
+			OnAliceDeath("death particles"); // a backup trigger; one boom per death either way
+		}
 		if (function && function == g_pauseMenuSound && params)
 		{
 			const std::string snd = ((UAliceGfxMovie_inGameMenu_execPlaySoundWin_Params*)params)->Index.ToString();
