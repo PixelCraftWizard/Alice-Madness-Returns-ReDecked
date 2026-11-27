@@ -30,7 +30,7 @@ namespace AliceMod
 	void InstallTitleMark();       // TitleMark.cpp: ReDecked wordmark drawn on the finished frame
 	void SetTitleMark(bool show);  // from the game thread: the title's Press Start screen is up
 	void SetTitlePlate(float cx, float cy, float width); // plate centre + width, fractions of the screen
-	bool IntroColour(float& gain, float& saturation); // startup logo movies: true + the colour boost while one plays
+	bool IntroColour(float& gain, float& saturation, float& black); // startup logos: colour boost; black = level crushed to black (0..1)
 
 	// Startup intro movies (EA, Spicy Horse, Unreal): a fresh press of Start/A (or Enter/Space/Esc) skips the one on
 	// screen, one movie per press. Called from IntroSkip.cpp's PlayMovie and SkipMovie hooks.

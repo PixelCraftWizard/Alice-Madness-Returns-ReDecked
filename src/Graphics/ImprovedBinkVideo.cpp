@@ -1765,8 +1765,8 @@ static bool YuvChanged = false;
 static void UpdateIntroColour()
 {
 	if (!LiveYuv) return;
-	float Gain = 1.0f, Sat = 1.0f;
-	if (!AliceMod::IntroColour(Gain, Sat))
+	float Gain = 1.0f, Sat = 1.0f, Black = 0.0f;
+	if (!AliceMod::IntroColour(Gain, Sat, Black))
 	{
 		if (YuvChanged) { std::memcpy(LiveYuv, BaseYuv, sizeof(BaseYuv)); YuvChanged = false; }
 		return;
@@ -1779,6 +1779,14 @@ static void UpdateIntroColour()
 			float v = 0.0f;
 			for (int j = 0; j < 3; j++) v += Gain * ((i == j ? Sat : 0.0f) + (1.0f - Sat) * W[j]) * BaseYuv[j * 4 + k];
 			Rows[i * 4 + k] = v;
+		}
+	// Levels below Black go to black, the rest stretched back to full range: (A*rgb - Gain*Black) / (1 - Black)
+	// (A maps white-grey 1,1,1 to Gain, so subtracting before A equals subtracting Gain*Black after it)
+	if (Black > 0.0f)
+		for (int i = 0; i < 3; i++)
+		{
+			Rows[i * 4 + 3] -= Gain * Black;
+			for (int k = 0; k < 4; k++) Rows[i * 4 + k] /= 1.0f - Black;
 		}
 	std::memcpy(LiveYuv, Rows, sizeof(Rows));
 	YuvChanged = true;

@@ -61,7 +61,7 @@ namespace AliceMod
 			double introBright = 115.0; // % brightness of the startup logo movies
 			double introSat = 150.0;    // % colour (saturation) of the startup logo movies
 			double cheshireInvert = 1.0; // the EA intro's Cheshire Cat with its colours inverted (black stays black)
-			double plateX = 50.0, plateY = 62.0, plateW = 42.0; // ReDecked title plate: centre x/y and width, % of the screen
+			double plateX = 50.0, plateY = 14.0, plateW = 31.0; // ReDecked title plate: centre x/y and width, % of the screen
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
@@ -1832,7 +1832,7 @@ namespace AliceMod
 	// Render thread, every Bink draw. The Cheshire Cat inversion runs the saturation through zero to its negative:
 	// every colour turns to its opposite hue at the same brightness, so black (and greys) stay as they are. It fades
 	// in over 5.0-5.8 s of Intro_EA from its first drawn frame, while the logo shatters.
-	bool IntroColour(float& gain, float& saturation)
+	bool IntroColour(float& gain, float& saturation, float& black)
 	{
 		if (!g_introsPlaying.load()) return false;
 		static int s_seq = -1;
@@ -1841,12 +1841,16 @@ namespace AliceMod
 		if (seq != s_seq) { s_seq = seq; s_first = Now(); }
 		gain = (float)(g_cfg.introBright / 100.0);
 		saturation = (float)(g_cfg.introSat / 100.0);
+		black = 0.0f;
 		if (g_introIsEA.load() && g_cfg.cheshireInvert != 0)
 		{
 			const float k = std::clamp((float)(Now() - s_first - 5.0) / 0.8f, 0.0f, 1.0f);
 			saturation *= 1.0f - 2.0f * k;
+			// The cat's faint dark-red smoke inverts to a visible purple/teal haze ("eyebrows and a beard"):
+			// levels up to 20/255 go to black first
+			black = k * (20.0f / 255.0f);
 		}
-		return gain != 1.0f || saturation != 1.0f;
+		return gain != 1.0f || saturation != 1.0f || black != 0.0f;
 	}
 
 	void OnIntroMovie(const wchar_t* name, bool autoSkipped, void* movie)
