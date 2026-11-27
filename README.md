@@ -64,6 +64,7 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
 - A heavy rumble when Alice dies.
 
 **Smoother play**
+- Full-resolution textures all the time without running out of memory (the game is 32-bit; texture memory is budgeted).
 - Shorter freezes on loading screens and fewer hitches in game (better video-memory settings for Proton/DXVK).
 - No one-second freeze after pressing Start in the menu (an old profiler tool left on in the game is switched off).
 - Loading movies keep playing smoothly while the game loads.
