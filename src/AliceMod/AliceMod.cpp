@@ -53,6 +53,8 @@ namespace AliceMod
 			double mallocSpin = 4000;  // spin count for the engine's malloc lock (0 = the game's default, no spinning)
 			double introMinShow = 0.8; // s each startup logo stays on screen (from its first frame) before a press stops it
 			double nativeRes = 0.0;    // MatchDisplay output: 0 = up to 1080 lines (the screen's aspect), 1 = the screen's own
+			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
+			double hysteriaBoom = 1.0; // a big rumble when Hysteria starts
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -75,6 +77,8 @@ namespace AliceMod
 			{ "MallocLockSpin", &g_cfg.mallocSpin, 0, 100000 },
 			{ "IntroMinShow", &g_cfg.introMinShow, 0.2, 3 },
 			{ "MatchDisplayNative", &g_cfg.nativeRes, 0, 1 },
+			{ "MenuRatchetTicks", &g_cfg.menuTicks, 0, 2 },
+			{ "HysteriaRumble", &g_cfg.hysteriaBoom, 0, 1 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -607,6 +611,52 @@ namespace AliceMod
 			SendRumble(0, 0, 0);
 		}
 
+		// ---- Menu ratchet ticks and the Hysteria boom ------------------------------------------------------------
+
+		void HoldRumble(double until) // keep the game's own (per-frame) rumble writes from cutting ours short
+		{
+			double cur = g_rumbleUntil.load();
+			while (cur < until && !g_rumbleUntil.compare_exchange_weak(cur, until)) {}
+		}
+
+		// One ratchet tooth: a short, sharp pulse on both actuators, so it feels like a click in the middle of the
+		// Deck rather than a buzz in one hand. SDL stops it by itself after `ms`; the XInput path needs a stop.
+		void MenuTooth()
+		{
+			if (g_cfg.menuTicks == 0) return;
+			const bool firm = g_cfg.menuTicks >= 2;
+			const uint16_t lo = firm ? 0x9000 : 0x4000, hi = firm ? 0xD000 : 0x7000;
+			const uint32_t ms = firm ? 28 : 20;
+			static double s_last = 0.0;
+			const double now = Now();
+			if (now - s_last < 0.035) return; // one step can reach us twice (the flash call and the sound): one tooth
+			s_last = now;
+			HoldRumble(now + ms / 1000.0 + 0.02);
+			SendRumble(lo, hi, ms);
+			if (!ControllerHelper::s_pGamepad)
+				std::thread([ms] { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); SendRumble(0, 0, 0); }).detach();
+		}
+
+		// Hysteria: a full-strength hit, then a heavy rumble that rolls off over about a second.
+		void HysteriaBoom()
+		{
+			const double start = Now();
+			HoldRumble(start + 1.4);
+			SendRumble(0xFFFF, 0xFFFF, 220);
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			for (int step = 0; step < 20; ++step)
+			{
+				const double k = 1.0 - step / 20.0;
+				SendRumble(uint16_t(0xE000 * k * k + 0x800), uint16_t(0x9000 * k * k * k), 80);
+				std::this_thread::sleep_for(std::chrono::milliseconds(55));
+			}
+			SendRumble(0, 0, 0);
+		}
+
+		UFunction* g_menuSoundWin = nullptr;  // AliceGFxMovieGameMenu.PlaySoundWin(Index), called from the menu's flash
+		UFunction* g_menuSound = nullptr;     // AliceGFxMovieGameMenu.PlayMenuSound(cue)
+		int g_menuTrace = 0;                  // lines of the [menu-trace] (GFx/menu events seen, once each)
+
 		void PlayFeedback(const char* why)
 		{
 			const int style = std::clamp((int)g_cfg.toastStyle, 0, 5);
@@ -1043,6 +1093,12 @@ namespace AliceMod
 				{ Kind::Action, L"Test unlock popup", nullptr,
 				  L"Shows a sample popup in the chosen style and place, with the chime and vibration (whichever are on), "
 				  L"without unlocking anything." },
+				{ Kind::Header, L"Vibration" },
+				{ Kind::Choice, L"Menu ratchet ticks", &g_cfg.menuTicks,
+				  L"A short click on every step through the game's menus and this one, like the teeth of a ratchet.",
+				  0, 2, 1, L"", { L"Off", L"Soft", L"Firm" } },
+				{ Kind::Toggle, L"Hysteria rumble", &g_cfg.hysteriaBoom,
+				  L"A big boom of vibration the moment Hysteria starts, rolling off over about a second." },
 				{ Kind::Header, L"Speed" },
 				{ Kind::Toggle, L"Hold B to fast-forward", &g_cfg.ff,
 				  L"Hold B for 2 seconds to speed up any scene, including talks with no skip prompt; let go to return to "
@@ -1084,6 +1140,7 @@ namespace AliceMod
 			const auto& it = Items();
 			size_t i = g_sel;
 			do { i = (i + it.size() + dir) % it.size(); } while (it[i].kind == Kind::Header);
+			if (i != g_sel) MenuTooth();
 			g_sel = i;
 		}
 
@@ -1126,6 +1183,7 @@ namespace AliceMod
 				return;
 			}
 			Log("[menu] %ls = %.2f", item.label, *item.value);
+			MenuTooth(); // after the change, so a new tick strength is felt at once
 			if (item.value == &g_cfg.prompts)
 			{
 				static const int atStart = UsePS3ControllerIcons;
@@ -1347,7 +1405,8 @@ namespace AliceMod
 				break;
 			case Kind::Choice: return item.choices[std::clamp((int)*item.value, 0, (int)item.choices.size() - 1)];
 			case Kind::Toggle: return *item.value != 0 ? L"On" : L"Off";
-			case Kind::Action: return L"Play";
+			case Kind::Action:
+				return wcscmp(item.label, L"Open achievements list") == 0 ? L"View achievements" : L"Play";
 			default: break;
 			}
 			return buf;
@@ -1635,6 +1694,10 @@ namespace AliceMod
 	{
 		g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
 		Log("[alice] camera update %s", g_updateCam ? "found" : "NOT found (no FOV change)");
+		g_menuSoundWin = UFunction::FindFunction("Function AliceGame.AliceGFxMovieGameMenu.PlaySoundWin");
+		g_menuSound = UFunction::FindFunction("Function AliceGame.AliceGFxMovieGameMenu.PlayMenuSound");
+		Log("[haptics] menu sound events: PlaySoundWin %s, PlayMenuSound %s", g_menuSoundWin ? "found" : "NOT found",
+			g_menuSound ? "found" : "NOT found");
 		if (g_State.AliceEngine)
 		{
 			g_cfg.physx = std::clamp(g_State.AliceEngine->PhysXLevel, 0, 2);
@@ -1727,8 +1790,35 @@ namespace AliceMod
 		}
 	}
 
-	void BeforeEvent(void* object, UFunction* function)
+	void BeforeEvent(void* object, UFunction* function, void* params)
 	{
+		if (function && (function == g_menuSoundWin || function == g_menuSound))
+		{
+			static int s_logged = 0;
+			if (s_logged < 30)
+			{
+				s_logged++;
+				if (function == g_menuSoundWin && params) Log("[haptics] menu PlaySoundWin(%d)", *(int32_t*)params);
+				else Log("[haptics] menu PlayMenuSound");
+			}
+			MenuTooth();
+		}
+		// Which menu events the flash really sends (once each), in case a menu's steps come through another one
+		if (function && g_menuTrace < 120)
+		{
+			static std::unordered_map<UFunction*, bool> s_seen;
+			auto [it, fresh] = s_seen.try_emplace(function, false);
+			if (fresh)
+			{
+				const std::string cls = function->Outer ? function->Outer->GetName() : "";
+				if (cls.find("GFx") != std::string::npos || cls.find("Menu") != std::string::npos ||
+					cls.find("UI") != std::string::npos)
+				{
+					g_menuTrace++;
+					Log("[menu-trace] %s.%s", cls.c_str(), function->GetName().c_str());
+				}
+			}
+		}
 		if (!g_updateCam || function != g_updateCam || !object) return;
 		// If the camera script blends from last frame's value, give it back the unscaled one.
 		ACamera* cam = (ACamera*)object;
@@ -1844,6 +1934,20 @@ namespace AliceMod
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
 		BloomTick(pc, wi);
+
+		{
+			static bool s_hysteria = false;
+			static AAlicePawn* s_hysteriaPawn = nullptr;
+			AAlicePawn* pawn = pc ? pc->MyAlicePawn : nullptr;
+			const bool on = pawn && pawn->bInHysteriaMode;
+			if (pawn != s_hysteriaPawn) { s_hysteriaPawn = pawn; s_hysteria = on; } // a new pawn: no boom for its state
+			else if (on != s_hysteria)
+			{
+				s_hysteria = on;
+				Log("[haptics] Hysteria %s%s", on ? "starts" : "ends", on && g_cfg.hysteriaBoom != 0 ? ": boom" : "");
+				if (on && g_cfg.hysteriaBoom != 0) std::thread(HysteriaBoom).detach();
+			}
+		}
 		const uint32_t gen = WorldGen(wi);
 		if (wi != g_ffWorld || gen != g_ffGen)
 		{

@@ -3,7 +3,7 @@
 // AliceMod: features from the Xbox 360 port, added to MadnessPatch.
 //   - Field of view slider
 //   - Achievement unlock chime + vibration pattern
-//   - Hold R3 to aim (for Steam Deck gyro)
+//   - Menu ratchet ticks and a Hysteria boom (vibration)
 //   - The PC Settings overlay (L3+R3 or F1)
 // Settings live in MadnessPatch.ini under [AliceMod]; the log is AliceMod.log next to the DLL.
 // Include after Common.hpp.
@@ -23,7 +23,7 @@ namespace AliceMod
 	void OnUnlock(int achvId);                       // a new achievement toast was pushed
 
 	// ProcessEvent hook: camera FOV and drawing.
-	void BeforeEvent(void* object, UFunction* function);
+	void BeforeEvent(void* object, UFunction* function, void* params);
 	void AfterEvent(void* object, UFunction* function);
 	void OnPostRender(UCanvas* canvas);
 	bool IsMenuOpen();

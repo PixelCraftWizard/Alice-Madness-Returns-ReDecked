@@ -59,7 +59,7 @@ static void __fastcall ProcessEvent_Hook(int This, void*, UFunction* Function, i
 		}
 	}
 
-	AliceMod::BeforeEvent((void*)This, Function);
+	AliceMod::BeforeEvent((void*)This, Function, (void*)uParams);
 	size_t cameraEvent = HighFPSCamera::BeforeEvent((UObject*)This, Function, (void*)uParams);
 	ProcessEvent.thiscall<void>(This, Function, uParams, uResult);
 	HighFPSCamera::AfterEvent(cameraEvent);
