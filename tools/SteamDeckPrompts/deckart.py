@@ -1,10 +1,12 @@
 """Steam Deck style button prompts for Alice: Madness Returns, made from the game's own Xbox 360 art.
 
-Face buttons become the Deck's dark buttons with light letters; LB/RB/LT/RT become L1/R1/L2/R2 using the
-lettering from the game's PS3 art; the Back/Start arrow gets the same dark look. Output: MadnessPatch
-loose-file mod (.bin per Texture2D export) plus preview PNGs.
+A/B/X/Y keep the game's colours. LB/RB/LT/RT become L1/R1/L2/R2 using the lettering from the game's PS3 art.
+Back becomes the Deck's View button (two overlapping squares) and Start its Menu button (three bars), drawn on
+the darkened Back pill; Menu goes into the PS3 START texture because the movies draw Start by mirroring Back
+(swfpatch.py repoints those shapes). Output: MadnessPatch loose-file mod (.bin per export) plus preview PNGs.
 
 usage: python3 deckart.py <AliceGame.u decompressed (unupk2.py)> <out mods folder> <preview dir>
+       python3 swfpatch.py <AliceGame.u decompressed> <out mods folder>
 """
 import sys, os, struct
 from collections import deque
@@ -14,9 +16,11 @@ from tex import Pkg, load, dxt, png
 DECK = (60, 62, 68)
 LIGHT = (236, 234, 228)
 
-FACE = {'HUD': ['I64', 'I5F', 'I12', 'I19'], 'uiShare': ['I1E', 'I15', 'I18', 'I1B', 'ID1', 'IB4', 'ID8', 'ICA',
-        'I5D', 'IE8'], 'weapons': ['I65', 'I6C']}
-FACE['HUD'].append('I3E')  # Back/Start arrow: same recolor, glyph kept
+# Xbox Back art; the movies draw Start by mirroring it, so Start is repointed (see swfpatch.py) to the PS3 START
+# texture, which nothing shows while the Xbox frames are in use. Back -> Deck View glyph, START -> Deck Menu glyph.
+VIEW = {'HUD': ['I3E'], 'uiShare': ['I5D', 'IE8']}
+MENU = {'HUD': ('I3B', 'I3E'), 'uiShare': ('I6B', 'I5D')}  # target <- pill taken from
+MENU_OFFSET = 6  # logical px of clear margin above/left of the Menu pill, so clamped edge texels stay transparent
 SWAP = {'HUD': {'I30': 'I2D', 'I29': 'I26', 'I37': 'I34', 'I22': 'I1F'},
         'uiShare': {'I45': 'I3C', 'I48': 'I39', 'I63': 'I42', 'I66': 'I3F',
                     'I7F': 'I7C', 'I78': 'I75', 'I86': 'I83', 'I71': 'I6E'}}
@@ -194,6 +198,97 @@ def enc_dxt5(px, w, h):
             out += enc_block([px[(by + j // 4) * w + bx + j % 4] for j in range(16)])
     return bytes(out)
 
+# ---- Deck View / Menu glyphs -------------------------------------------------------------------------------------
+def rrect_sdf(x, y, cx, cy, hw, hh, r):
+    qx, qy = abs(x - cx) - hw + r, abs(y - cy) - hh + r
+    return (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** 0.5 + min(max(qx, qy), 0) - r
+
+def view_cov(x, y, cx, cy, g):
+    """Two overlapping rounded squares (outlines), the rear one up and to the right."""
+    t = max(1.9, g * 0.15); h = g * 0.36; o = g * 0.16
+    front = rrect_sdf(x, y, cx - o, cy + o, h, h, g * 0.08)
+    back = rrect_sdf(x, y, cx + o, cy - o, h, h, g * 0.08)
+    if abs(front) <= t / 2: return True
+    return abs(back) <= t / 2 and front > t / 2 + t * 0.55
+
+def menu_cov(x, y, cx, cy, g):
+    """Three horizontal bars with round ends."""
+    t = max(1.9, g * 0.15); hw = g * 0.46
+    for k in (-1, 0, 1):
+        by = cy + k * g * 0.33
+        dx = max(abs(x - cx) - hw, 0)
+        if (dx * dx + (y - by) ** 2) ** 0.5 <= t / 2: return True
+    return False
+
+def paint(out, w, h, logical, cov, cx, cy, g, ss=6):
+    """Draws a glyph given in logical (SWF) pixels onto a texture that stretches over `logical`."""
+    LW, LH = logical
+    for ty in range(h):
+        for tx in range(w):
+            n = 0
+            for sy in range(ss):
+                for sx in range(ss):
+                    lx = (tx + (sx + 0.5) / ss) * LW / w; ly = (ty + (sy + 0.5) / ss) * LH / h
+                    n += cov(lx, ly, cx, cy, g)
+            if n:
+                a = n / (ss * ss); i = ty * w + tx; p = out[i]
+                out[i] = tuple(int(p[k] + (LIGHT[k] - p[k]) * a) for k in range(3)) + (p[3],)
+
+def bilinear(px, w, h, fx, fy):
+    fx = min(max(fx, 0), w - 1); fy = min(max(fy, 0), h - 1)
+    x0, y0 = int(fx), int(fy); x1, y1 = min(x0 + 1, w - 1), min(y0 + 1, h - 1); tx, ty = fx - x0, fy - y0
+    c = lambda x, y: px[y * w + x]
+    res = []
+    for k in range(4):  # premultiplied so transparent texels don't bleed colour
+        v = 0
+        for (x, y, wt) in ((x0, y0, (1 - tx) * (1 - ty)), (x1, y0, tx * (1 - ty)), (x0, y1, (1 - tx) * ty), (x1, y1, tx * ty)):
+            p = c(x, y); v += wt * (p[k] * p[3] / 255 if k < 3 else p[3])
+        res.append(v)
+    a = res[3]
+    return tuple(int(res[k] * 255 / a) if a > 0 else 0 for k in range(3)) + (int(a + 0.5),)
+
+def inner_logical(ibox, tex, logical):
+    """Inner pill box in logical px -> (centre x, centre y, glyph size)."""
+    sx, sy = logical[0] / tex[0], logical[1] / tex[1]
+    x0, y0, x1, y1 = ibox[0] * sx, ibox[1] * sy, (ibox[2] + 1) * sx, (ibox[3] + 1) * sy
+    return (x0 + x1) / 2, (y0 + y1) / 2, min(y1 - y0, (x1 - x0) * 0.8) * 0.62
+
+def mips_down(px, w, h):
+    out = []
+    for y in range(h // 2):
+        for x in range(w // 2):
+            q = [px[(2 * y + j) * w + 2 * x + i] for j in (0, 1) for i in (0, 1)]
+            a = sum(p[3] for p in q)
+            out.append(tuple(int(sum(p[k] * p[3] for p in q) / a) if a else 0 for k in range(3)) + (a // 4,))
+    return out, w // 2, h // 2
+
+def write_tex(P, t, out, mods, prev, name, mv):
+    """Replaces every mip of the export (mip 0 and the inline chain after it) and writes the .bin + a preview."""
+    e = t['e']; blob = bytearray(P.d[e['off']:e['off'] + e['size']])
+    k = t['dataoff'] - e['off'] - 16
+    px, w, h = out, t['w'], t['h']; level = 0
+    while True:
+        fl, cnt, sod, ood = struct.unpack_from('<Iiii', blob, k)
+        data = enc_dxt5(px if w >= 4 and h >= 4 else pad4(px, w, h), max(w, 4), max(h, 4))
+        assert fl == 0 and cnt == sod == len(data), (name, level, fl, cnt, len(data))
+        blob[k + 16:k + 16 + cnt] = data
+        if level == 0: png(os.path.join(prev, name + '.png'), w, h, dxt(data, w, h, 'PF_DXT5'))
+        k += 16 + cnt
+        assert struct.unpack_from('<ii', blob, k) == (w, h), (name, level)
+        k += 8; level += 1
+        if w == 1 and h == 1 or k + 24 > len(blob): break
+        nfl, ncnt, nsod, _ = struct.unpack_from('<Iiii', blob, k)
+        if nfl != 0 or ncnt != nsod or ncnt not in (8, 16) and ncnt != (max(w // 2, 4) // 4) * (max(h // 2, 4) // 4) * 16: break
+        px, w, h = mips_down(px, w, h) if w > 1 and h > 1 else (px, w, h)
+    open(os.path.join(mods, 'AliceGameUI', 'Texture2D', f'{mv}.{name}.bin'), 'wb').write(blob)
+    return level
+
+def pad4(px, w, h):
+    return [px[min(y, h - 1) * w + min(x, w - 1)] for y in range(4) for x in range(4)]
+
+def tex_img(P, name):
+    t = load(P, name); return t, Img(t['w'], t['h'], dxt(t['data'], t['w'], t['h'], t['fmt']))
+
 # ---- main ------------------------------------------------------------------------------------------------------
 def main():
     pkg, mods, prev = sys.argv[1:4]
@@ -201,28 +296,34 @@ def main():
     sizes = {}  # visible region of each image inside its power-of-two texture, from the SWF
     for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'regions.txt')):
         n, w, h = line.split(); sizes[n] = (int(w), int(h))
-    jobs = [(mv, n, None) for mv, ns in FACE.items() for n in ns] + \
-           [(mv, n, s) for mv, d in SWAP.items() for n, s in d.items()]
     os.makedirs(os.path.join(mods, 'AliceGameUI', 'Texture2D'), exist_ok=True); os.makedirs(prev, exist_ok=True)
-    for mv, n, srcn in jobs:
-        name = f'{mv}_{n}'
-        t = load(P, name)
-        im = Img(t['w'], t['h'], dxt(t['data'], t['w'], t['h'], t['fmt']))
-        out, box, ibox = recolor(im, erase=srcn is not None)
-        if srcn:
-            s = load(P, f'{mv}_{srcn}')
-            sim = Img(s['w'], s['h'], dxt(s['data'], s['w'], s['h'], s['fmt']))
+    for mv, d in SWAP.items():
+        for n, srcn in d.items():
+            name = f'{mv}_{n}'; t, im = tex_img(P, name)
+            out, box, ibox = recolor(im, erase=True)
+            _, sim = tex_img(P, f'{mv}_{srcn}')
             paste_text(out, im.w, box, ibox, text_alpha(sim, sizes[f'{mv}_{srcn}']))
-        data = enc_dxt5(out, t['w'], t['h'])
-        assert len(data) == len(t['data'])
-        e = t['e']
-        blob = bytearray(P.d[e['off']:e['off'] + e['size']])
-        k = t['dataoff'] - e['off']
-        blob[k:k + len(data)] = data
-        open(os.path.join(mods, 'AliceGameUI', 'Texture2D', f'{mv}.{name}.bin'), 'wb').write(blob)
-        flat = bytearray(); [flat.extend(p) for p in out]
-        png(os.path.join(prev, name + '.png'), t['w'], t['h'], dxt(data, t['w'], t['h'], 'PF_DXT5'))
-        print('ok', name, '<-', srcn or 'recolor')
+            print('ok', name, '<-', srcn, 'mips', write_tex(P, t, out, mods, prev, name, mv))
+    pills = {}
+    for mv, ns in VIEW.items():
+        for n in ns:
+            name = f'{mv}_{n}'; t, im = tex_img(P, name)
+            out, box, ibox = recolor(im, erase=True)
+            lg = sizes[name]; cx, cy, g = inner_logical(ibox, (t['w'], t['h']), lg)
+            pills[name] = (list(out), t['w'], t['h'], lg, (cx, cy, g))
+            paint(out, t['w'], t['h'], lg, view_cov, cx, cy, g)
+            print('ok', name, 'view', 'glyph %.1f at %.1f,%.1f' % (g, cx, cy), 'mips', write_tex(P, t, out, mods, prev, name, mv))
+    for mv, (n, srcn) in MENU.items():
+        name = f'{mv}_{n}'; t, _ = tex_img(P, name)
+        spx, sw, sh, slg, (cx, cy, g) = pills[f'{mv}_{srcn}']
+        lg = sizes[name]; out = []
+        for ty in range(t['h']):
+            for tx in range(t['w']):
+                lx, ly = (tx + 0.5) * lg[0] / t['w'] - MENU_OFFSET, (ty + 0.5) * lg[1] / t['h'] - MENU_OFFSET
+                if not (-0.5 <= lx < slg[0] + 0.5 and -0.5 <= ly < slg[1] + 0.5): out.append((0, 0, 0, 0)); continue
+                out.append(bilinear(spx, sw, sh, lx * sw / slg[0] - 0.5, ly * sh / slg[1] - 0.5))
+        paint(out, t['w'], t['h'], lg, menu_cov, cx + MENU_OFFSET, cy + MENU_OFFSET, g)
+        print('ok', name, 'menu <- pill of', srcn, 'mips', write_tex(P, t, out, mods, prev, name, mv))
 
 if __name__ == '__main__':
     main()
