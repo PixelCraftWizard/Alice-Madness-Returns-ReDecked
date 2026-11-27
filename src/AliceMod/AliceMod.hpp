@@ -27,6 +27,7 @@ namespace AliceMod
 	void AfterEvent(void* object, UFunction* function);
 	void OnPostRender(UCanvas* canvas);
 	bool IsMenuOpen();
+	bool IntroColour(float& gain, float& saturation); // startup logo movies: true + the colour boost while one plays
 
 	// Startup intro movies (EA, Spicy Horse, Unreal): a fresh press of Start/A (or Enter/Space/Esc) skips the one on
 	// screen, one movie per press. Called from IntroSkip.cpp's PlayMovie and SkipMovie hooks.

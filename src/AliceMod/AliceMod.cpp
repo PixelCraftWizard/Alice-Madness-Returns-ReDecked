@@ -23,6 +23,9 @@ extern safetyhook::InlineHook XInputGetStateHook; // SDLControllerInput.cpp: the
 
 namespace AliceMod
 {
+	AchievementOverlay::Texture& Wordmark();
+	void DrawWordmark(AchievementOverlay::DrawCtx& d, float x, float y, float h, const FLinearColor& color);
+
 	namespace
 	{
 		using AO_DrawCtx = AchievementOverlay::DrawCtx;
@@ -55,6 +58,8 @@ namespace AliceMod
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
+			double introBright = 115.0; // % brightness of the startup logo movies
+			double introSat = 135.0;    // % colour (saturation) of the startup logo movies
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
@@ -81,6 +86,8 @@ namespace AliceMod
 			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
 			{ "DeathRumbleLevel", &g_cfg.deathBoom, 0, 3 },
 			{ "FastTitleScreen", &g_cfg.titleFast, 0, 1 },
+			{ "IntroBrightness", &g_cfg.introBright, 100, 150 },
+			{ "IntroColour", &g_cfg.introSat, 100, 175 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -379,6 +386,7 @@ namespace AliceMod
 		// the old one's address (the 23:26 log: one "[alice] map AliceEntry" line for a whole session that went into
 		// Chapter 1, so the front-end check stayed on and blocked the FOV and fast-forward). A map counts as new when
 		// the pointer, its package (pointer or name), its GameInfo changes, or its clock runs backwards.
+		std::atomic<bool> g_introsPlaying{ false }; // from the first startup logo until the first map (colour boost)
 		struct WorldId { AWorldInfo* wi; UObject* pkg; uint64_t pkgName; AGameInfo* game; float time; };
 		WorldId g_world{};
 		uint32_t g_worldGen = 0;
@@ -400,6 +408,7 @@ namespace AliceMod
 				g_mapChangedAt = Now();
 				const std::string map = o->GetName();
 				g_feIsEntry = map.rfind("AliceEntry", 0) == 0;
+				g_introsPlaying = false; // the logos are over once a map is up
 				LogF("[alice] map %s%s", map.c_str(), g_feIsEntry ? " (front end: the game's own FOV, no fast-forward)" : "");
 			}
 			g_world = { wi, o, name, wi->Game, t };
@@ -1190,6 +1199,10 @@ namespace AliceMod
 				{ Kind::Toggle, L"Fast title screen", &g_cfg.titleFast,
 				  L"The title screen's opening animation plays quickly, so Press Start works within a moment instead of "
 				  L"after about 5 seconds. Every frame of the animation still plays, just faster." },
+				{ Kind::Slider, L"Intro movie brightness", &g_cfg.introBright,
+				  L"How bright the logo movies at startup are. 100% is the original.", 100, 150, 5, L"%.0f%%" },
+				{ Kind::Slider, L"Intro movie colour", &g_cfg.introSat,
+				  L"How vivid the colours of the logo movies at startup are. 100% is the original.", 100, 175, 5, L"%.0f%%" },
 			};
 			return items;
 		}
@@ -1549,8 +1562,17 @@ namespace AliceMod
 
 			// Title.
 			const wchar_t* title = L"PC SETTINGS";
-			const float tw = TextW(d, title, titlePx), ty = y0 + 30 * s;
-			Text(d, title, (W - tw) * 0.5f, ty, titlePx, cBlood);
+			const float ty = y0 + 30 * s;
+			if (const auto& wm = Wordmark(); wm.tex)
+			{
+				const float wh = titlePx * 2.0f, ww = wh * wm.w / wm.h; // the word fills about half the image's height
+				DrawWordmark(d, (W - ww) * 0.5f, ty + titlePx * 0.5f - wh * 0.5f, wh, Srgb(122, 14, 14));
+			}
+			else
+			{
+				const float tw = TextW(d, title, titlePx);
+				Text(d, title, (W - tw) * 0.5f, ty, titlePx, cBlood);
+			}
 			const float titleH = titlePx;
 			Ornament(d, x0 + 120 * s, x1 - 120 * s, ty + titleH + 12 * s, s, ink);
 
@@ -1795,6 +1817,14 @@ namespace AliceMod
 
 	bool IsMenuOpen() { return g_open; }
 
+	bool IntroColour(float& gain, float& saturation)
+	{
+		if (!g_introsPlaying.load()) return false;
+		gain = (float)(g_cfg.introBright / 100.0);
+		saturation = (float)(g_cfg.introSat / 100.0);
+		return gain != 1.0f || saturation != 1.0f;
+	}
+
 	void OnIntroMovie(const wchar_t* name, bool autoSkipped, void* movie)
 	{
 		if (movie) g_movie = movie;
@@ -1806,6 +1836,7 @@ namespace AliceMod
 		g_introSkipUsed = autoSkipped; // MadnessPatch's auto skip already takes this one
 		g_introStart = Now();
 		g_introSeq++;
+		g_introsPlaying = true;
 		Log("[intro] %ls starts%s", name, autoSkipped ? " (auto skipped by MadnessPatch)" : "");
 		if (g_cfg.introSkip != 0 && !g_introActive.exchange(true))
 			std::thread(IntroWatch).detach();
@@ -1813,6 +1844,7 @@ namespace AliceMod
 
 	void OnIntrosDone()
 	{
+		g_introsPlaying = false;
 		if (g_skipChecks.load()) Log("[intro] %ls: skip check ran %d times", g_introName, g_skipChecks.load());
 		if (g_introActive.exchange(false)) Log("[intro] intros done (loading movie)");
 		g_introSkipWanted = false;
@@ -1943,55 +1975,111 @@ namespace AliceMod
 	// and the menu glitched), the movie is advanced with extra 1/30 s steps through the game's own GFxMovie.Advance:
 	// every frame and its ActionScript runs in order, just sooner. Stops once Press Start is live, after 4 s, or on
 	// any doubt (no movie, movie closed, map change).
-	void TitleFastForward(AWorldInfo* wi, uint32_t gen)
+	// The title menu movie of the current AliceEntry visit (null elsewhere). Checked live before every use: the
+	// object must still sit at its slot in GObjects (destroyed objects are cleared from it) with its movie open.
+	UAliceGfxMovie_titlePlayerMenu* g_titleMovie = nullptr;
+	uint32_t g_titleGen = ~0u;
+
+	bool TitleLive()
+	{
+		UAliceGfxMovie_titlePlayerMenu* m = g_titleMovie;
+		if (!m || g_titleGen != g_worldGen || !g_feIsEntry) return false;
+		auto* objs = UObject::GObjObjects();
+		const int32_t i = ((UObject*)m)->ObjectInternalInteger;
+		if (!objs || i < 0 || i >= (int32_t)objs->size() || objs->at(i) != (UObject*)m) return false;
+		return m->pMovie.Dummy != 0;
+	}
+
+	void TrackTitle(AWorldInfo* wi, uint32_t gen)
+	{
+		static double s_lookAt = 0.0;
+		if (gen != g_titleGen) { g_titleGen = gen; g_titleMovie = nullptr; }
+		if (!wi || !g_feIsEntry) { g_titleMovie = nullptr; return; }
+		if (g_titleMovie && TitleLive()) return;
+		g_titleMovie = nullptr;
+		const double now = Now();
+		if (now - s_lookAt < 0.05) return;
+		s_lookAt = now;
+		for (UAliceGfxMovie_titlePlayerMenu* m : UObject::FindAllOf<UAliceGfxMovie_titlePlayerMenu>())
+			if (m->pMovie.Dummy) { g_titleMovie = m; break; }
+	}
+
+	// Title screen: the title menu movie plays ~5 s of intro animation before its frame calls TitleOnStartShown,
+	// which sets bIsShowingPressStart; InputKey ignores Start until then. The movie is advanced with extra 1/30 s
+	// steps through the game's own GFxMovie.Advance: every frame and its ActionScript runs in order, just sooner.
+	// Stops once Press Start is live, after 4 s, or when the movie or map goes away.
+	void TitleFastForward(uint32_t gen)
 	{
 		static uint32_t s_gen = ~0u;
-		static UAliceGfxMovie_titlePlayerMenu* s_title = nullptr;
-		static bool s_done = true;
-		static double s_start = 0.0, s_last = 0.0, s_lookAt = 0.0;
-		static int s_steps = 0;
+		static bool s_done = true, s_started = false;
+		static double s_start = 0.0, s_last = 0.0, s_owed = 0.0;
 		const double now = Now();
-		if (gen != s_gen)
-		{
-			s_gen = gen;
-			s_title = nullptr;
-			s_done = !(g_cfg.titleFast != 0 && wi && g_feIsEntry);
-			s_start = now; s_last = now; s_steps = 0;
-		}
+		if (gen != s_gen) { s_gen = gen; s_done = !(g_cfg.titleFast != 0 && g_feIsEntry); s_started = false; s_owed = 0.0; }
 		if (s_done) return;
-		if (!s_title)
-		{
-			if (now - s_start > 10.0) { s_done = true; Log("[title] no title menu movie within 10 s: left alone"); return; }
-			if (now - s_lookAt < 0.05) return;
-			s_lookAt = now;
-			for (UAliceGfxMovie_titlePlayerMenu* m : UObject::FindAllOf<UAliceGfxMovie_titlePlayerMenu>())
-				if (m->pMovie.Dummy) { s_title = m; break; }
-			if (!s_title) return;
-			s_start = now; s_last = now;
-			if (s_title->bIsShowingPressStart) { s_done = true; Log("[title] Press Start already live"); return; }
-			Log("[title] title menu open: playing its intro fast");
-		}
-		if (!s_title->pMovie.Dummy) { s_done = true; Log("[title] title movie closed after %d extra frames", s_steps); return; }
-		if (s_title->bIsShowingPressStart)
-		{
-			s_done = true;
-			Log("[title] Press Start live %.2f s after the title opened (%d extra frames)", now - s_start, s_steps);
-			return;
-		}
-		if (now - s_start > 4.0) { s_done = true; Log("[title] gave up after 4 s (%d extra frames): normal speed", s_steps); return; }
+		if (!TitleLive()) { if (s_started) s_done = true; return; }
+		UAliceGfxMovie_titlePlayerMenu* t = g_titleMovie;
+		if (!s_started) { s_started = true; s_start = now; s_last = now; }
+		if (t->bIsShowingPressStart || now - s_start > 4.0) { s_done = true; return; }
 		// 7 extra movie seconds per real second (8x in all), in whole 30 fps frames, at most 4 per game frame
-		const double dt = std::min(now - s_last, 0.1);
+		s_owed = std::min(s_owed + std::min(now - s_last, 0.1) * 7.0, 0.2);
 		s_last = now;
-		static double s_owed = 0.0;
-		s_owed += dt * 7.0;
-		for (int i = 0; i < 4 && s_owed >= 1.0 / 30.0; i++)
+		for (int i = 0; i < 4 && s_owed >= 1.0 / 30.0 && !t->bIsShowingPressStart; i++)
 		{
-			s_title->Advance(1.0f / 30.0f + 0.0005f);
+			t->Advance(1.0f / 30.0f + 0.0005f);
 			s_owed -= 1.0 / 30.0;
-			s_steps++;
-			if (s_title->bIsShowingPressStart) break;
 		}
-		if (s_owed > 0.2) s_owed = 0.2;
+	}
+
+	// ---- ReDecked wordmark -------------------------------------------------------------------------------------------
+	// Win32/ReDecked/wordmark.png: "ReDecked" in the title screen's own font (Arno Pro Bold), white on clear, 512x128,
+	// generated at install from the player's AliceFonts.upk (tools/ReDecked/wordmark.py). Tinted when drawn.
+	AchievementOverlay::Texture& Wordmark()
+	{
+		static AchievementOverlay::Texture s_tex;
+		static bool s_tried = false;
+		if (!s_tried)
+		{
+			s_tried = true;
+			const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); // the decoder may have been set up on another thread
+			(void)com;
+			std::vector<uint8_t> px; int w = 0, h = 0;
+			const std::string path = SystemHelper::GetModulePath() + "\\ReDecked\\wordmark.png";
+			if (AchievementOverlay::DecodePngToBgra(path.c_str(), 0, px, w, h))
+			{
+				s_tex.tex = AchievementOverlay::CreateEngineTexture(px, w, h, true, true);
+				if (s_tex.tex) { s_tex.w = w; s_tex.h = h; }
+			}
+		}
+		return s_tex;
+	}
+
+	// Draws the wordmark with its letters h px tall-ish (the image is h px high), left edge x, top y.
+	void DrawWordmark(AO_DrawCtx& d, float x, float y, float h, const FLinearColor& color)
+	{
+		const auto& t = Wordmark();
+		if (!t.tex) return;
+		AchievementOverlay::DrawTex(d, t, x, y, h * t.w / t.h, h, color);
+	}
+
+	// Title screen and main menu: a small cream "ReDecked" in the bottom right corner, over a soft shadow.
+	void DrawTitleWordmark(UCanvas* canvas)
+	{
+		if (!TitleLive() || !Wordmark().tex || !canvas->DefaultTexture) return;
+		AO_DrawCtx d;
+		d.canvas = canvas;
+		d.white = canvas->DefaultTexture;
+		d.whiteU = (float)canvas->DefaultTexture->SizeX;
+		d.whiteV = (float)canvas->DefaultTexture->SizeY;
+		float pOX = canvas->OrgX, pOY = canvas->OrgY, pCX = canvas->ClipX, pCY = canvas->ClipY;
+		canvas->OrgX = canvas->OrgY = 0.0f;
+		canvas->ClipX = (float)canvas->SizeX * 4.0f;
+		canvas->ClipY = (float)canvas->SizeY * 4.0f;
+		const float H = (float)canvas->SizeY, W = (float)canvas->SizeX, s = std::min(W / 1280.0f, H / 800.0f);
+		const float h = 72.0f * s, w = h * Wordmark().w / Wordmark().h;
+		const float x = W - w - 14.0f * s, y = H - h - 6.0f * s, off = std::max(1.0f, 2.0f * s);
+		DrawWordmark(d, x + off, y + off, h, FLinearColor{ 0.0f, 0.0f, 0.0f, 0.6f });
+		DrawWordmark(d, x, y, h, Srgb(244, 232, 210));
+		canvas->OrgX = pOX; canvas->OrgY = pOY; canvas->ClipX = pCX; canvas->ClipY = pCY;
 	}
 
 	void Tick()
@@ -2082,7 +2170,8 @@ namespace AliceMod
 			}
 		}
 		const uint32_t gen = WorldGen(wi);
-		TitleFastForward(wi, gen);
+		TrackTitle(wi, gen);
+		TitleFastForward(gen);
 		if (wi != g_ffWorld || gen != g_ffGen)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");
@@ -2162,5 +2251,6 @@ namespace AliceMod
 		InstallWndProc();
 		if (g_open) DrawMenu(canvas);
 		else if (g_ffOn) DrawFFBadge(canvas);
+		else DrawTitleWordmark(canvas);
 	}
 }
