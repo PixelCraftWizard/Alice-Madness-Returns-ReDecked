@@ -621,12 +621,13 @@ namespace AliceMod
 
 		// One ratchet tooth: a short, sharp pulse on both actuators, so it feels like a click in the middle of the
 		// Deck rather than a buzz in one hand. SDL stops it by itself after `ms`; the XInput path needs a stop.
-		void MenuTooth()
+		void MenuTooth(bool big = false)
 		{
 			if (g_cfg.menuTicks == 0) return;
 			const bool firm = g_cfg.menuTicks >= 2;
-			const uint16_t lo = firm ? 0x9000 : 0x4000, hi = firm ? 0xD000 : 0x7000;
-			const uint32_t ms = firm ? 28 : 20;
+			uint16_t lo = firm ? 0x9000 : 0x4000, hi = firm ? 0xD000 : 0x7000;
+			uint32_t ms = firm ? 28 : 20;
+			if (big) { lo = firm ? 0xE000 : 0x8000; hi = 0xFFFF; ms += 14; } // a bigger jump: a heavier tooth
 			static double s_last = 0.0;
 			const double now = Now();
 			if (now - s_last < 0.035) return; // one step can reach us twice (the flash call and the sound): one tooth
@@ -653,9 +654,10 @@ namespace AliceMod
 			SendRumble(0, 0, 0);
 		}
 
-		UFunction* g_menuSoundWin = nullptr;  // AliceGFxMovieGameMenu.PlaySoundWin(Index), called from the menu's flash
-		UFunction* g_menuSound = nullptr;     // AliceGFxMovieGameMenu.PlayMenuSound(cue)
-		int g_menuTrace = 0;                  // lines of the [menu-trace] (GFx/menu events seen, once each)
+		// The pause menu (Start in play): its flash calls AliceGfxMovie_inGameMenu.PlaySound(Index) with the name of
+		// the sound for each step (script in AliceGame.u: "HandMoveSound", "HandMoveBigSound", "SliderSound",
+		// "OptionHighLightSound", plus Open/Close/Select/SelectBack/StartPage/UpgradeWeaponSuccess, which get no tick).
+		UFunction* g_pauseMenuSound = nullptr;
 
 		void PlayFeedback(const char* why)
 		{
@@ -1095,7 +1097,8 @@ namespace AliceMod
 				  L"without unlocking anything." },
 				{ Kind::Header, L"Vibration" },
 				{ Kind::Choice, L"Menu ratchet ticks", &g_cfg.menuTicks,
-				  L"A short click on every step through the game's menus and this one, like the teeth of a ratchet.",
+				  L"In the pause menu (Start during play): a short click each time the hand moves to another item, like "
+				  L"the teeth of a ratchet. Bigger jumps give a heavier click.",
 				  0, 2, 1, L"", { L"Off", L"Soft", L"Firm" } },
 				{ Kind::Toggle, L"Hysteria rumble", &g_cfg.hysteriaBoom,
 				  L"A big boom of vibration the moment Hysteria starts, rolling off over about a second." },
@@ -1140,7 +1143,6 @@ namespace AliceMod
 			const auto& it = Items();
 			size_t i = g_sel;
 			do { i = (i + it.size() + dir) % it.size(); } while (it[i].kind == Kind::Header);
-			if (i != g_sel) MenuTooth();
 			g_sel = i;
 		}
 
@@ -1183,7 +1185,6 @@ namespace AliceMod
 				return;
 			}
 			Log("[menu] %ls = %.2f", item.label, *item.value);
-			MenuTooth(); // after the change, so a new tick strength is felt at once
 			if (item.value == &g_cfg.prompts)
 			{
 				static const int atStart = UsePS3ControllerIcons;
@@ -1694,10 +1695,8 @@ namespace AliceMod
 	{
 		g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
 		Log("[alice] camera update %s", g_updateCam ? "found" : "NOT found (no FOV change)");
-		g_menuSoundWin = UFunction::FindFunction("Function AliceGame.AliceGFxMovieGameMenu.PlaySoundWin");
-		g_menuSound = UFunction::FindFunction("Function AliceGame.AliceGFxMovieGameMenu.PlayMenuSound");
-		Log("[haptics] menu sound events: PlaySoundWin %s, PlayMenuSound %s", g_menuSoundWin ? "found" : "NOT found",
-			g_menuSound ? "found" : "NOT found");
+		g_pauseMenuSound = UFunction::FindFunction("Function AliceGame.AliceGfxMovie_inGameMenu.PlaySound");
+		Log("[haptics] pause menu PlaySound %s", g_pauseMenuSound ? "found" : "NOT found (no ratchet ticks)");
 		if (g_State.AliceEngine)
 		{
 			g_cfg.physx = std::clamp(g_State.AliceEngine->PhysXLevel, 0, 2);
@@ -1792,32 +1791,14 @@ namespace AliceMod
 
 	void BeforeEvent(void* object, UFunction* function, void* params)
 	{
-		if (function && (function == g_menuSoundWin || function == g_menuSound))
+		if (function && function == g_pauseMenuSound && params)
 		{
+			const std::string snd = ((UAliceGfxMovie_inGameMenu_execPlaySoundWin_Params*)params)->Index.ToString();
+			const bool big = snd == "HandMoveBigSound";
+			const bool tooth = big || snd == "HandMoveSound" || snd == "SliderSound" || snd == "OptionHighLightSound";
 			static int s_logged = 0;
-			if (s_logged < 30)
-			{
-				s_logged++;
-				if (function == g_menuSoundWin && params) Log("[haptics] menu PlaySoundWin(%d)", *(int32_t*)params);
-				else Log("[haptics] menu PlayMenuSound");
-			}
-			MenuTooth();
-		}
-		// Which menu events the flash really sends (once each), in case a menu's steps come through another one
-		if (function && g_menuTrace < 120)
-		{
-			static std::unordered_map<UFunction*, bool> s_seen;
-			auto [it, fresh] = s_seen.try_emplace(function, false);
-			if (fresh)
-			{
-				const std::string cls = function->Outer ? function->Outer->GetName() : "";
-				if (cls.find("GFx") != std::string::npos || cls.find("Menu") != std::string::npos ||
-					cls.find("UI") != std::string::npos)
-				{
-					g_menuTrace++;
-					Log("[menu-trace] %s.%s", cls.c_str(), function->GetName().c_str());
-				}
-			}
+			if (s_logged < 40) { s_logged++; Log("[haptics] pause menu sound %s%s", snd.c_str(), tooth ? (big ? ": big tooth" : ": tooth") : ""); }
+			if (tooth) MenuTooth(big);
 		}
 		if (!g_updateCam || function != g_updateCam || !object) return;
 		// If the camera script blends from last frame's value, give it back the unscaled one.
