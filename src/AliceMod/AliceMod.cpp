@@ -52,6 +52,7 @@ namespace AliceMod
 			double physx = 0.0;        // the engine's PhysXLevel (0 off/low, 1 medium, 2 high); not an [AliceMod] key
 			double mallocSpin = 4000;  // spin count for the engine's malloc lock (0 = the game's default, no spinning)
 			double introMinShow = 0.8; // s each startup logo stays on screen (from its first frame) before a press stops it
+			double nativeRes = 0.0;    // MatchDisplay output: 0 = up to 1080 lines (the screen's aspect), 1 = the screen's own
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -73,6 +74,7 @@ namespace AliceMod
 			{ "RenderScale", &g_cfg.renderScale, 0, 100 },
 			{ "MallocLockSpin", &g_cfg.mallocSpin, 0, 100000 },
 			{ "IntroMinShow", &g_cfg.introMinShow, 0.2, 3 },
+			{ "MatchDisplayNative", &g_cfg.nativeRes, 0, 1 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -146,6 +148,13 @@ namespace AliceMod
 		// ScreenPercentage of that and is upscaled (UpscaleScreenPercentage), while the menus, HUD and text stay at
 		// the full resolution; auto keeps the scene at about 1920x1080 worth of pixels so a 4K TV costs the GPU what
 		// 1080p does.
+		// The ini is read by the engine before AliceMod starts (and written back from memory when the game quits), so
+		// the 01:02 run still ran 1280x800 with black bars. The size is forced where the viewport is created instead
+		// (UpdateViewportRHI, as MadnessPatch's borderless mode does), and the scene percentage is set with the
+		// engine's own "SCALE SET ScreenPercentage" on the first tick.
+		int g_dispW = 0, g_dispH = 0;
+		double g_dispPct = 100;
+
 		std::wstring EngineIni()
 		{
 			wchar_t docs[MAX_PATH] = L"";
@@ -163,7 +172,7 @@ namespace AliceMod
 				LogF("[display] could not read the screen mode: left as it is");
 				return;
 			}
-			const int w = (int)dm.dmPelsWidth, h = (int)dm.dmPelsHeight;
+			int w = (int)dm.dmPelsWidth, h = (int)dm.dmPelsHeight;
 			const int hz = dm.dmDisplayFrequency > 1 ? (int)dm.dmDisplayFrequency : 60;
 			const std::wstring ini = EngineIni();
 			if (ini.empty() || GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES)
@@ -173,8 +182,19 @@ namespace AliceMod
 			}
 			const wchar_t* S = L"SystemSettings";
 			const int oldW = GetPrivateProfileIntW(S, L"ResX", 0, ini.c_str()), oldH = GetPrivateProfileIntW(S, L"ResY", 0, ini.c_str());
+			// The 01:08 run at a true 3840x2160 output ran 22 fps with the GPU 99-100% busy (post-processing and the menus
+			// at full size), so by default the output keeps the screen's aspect but stops at 1080 lines: 1920x1080 on a
+			// 4K TV, exactly half each way, so it scales evenly and fills the screen.
+			const int sw = w, sh = h;
+			if (g_cfg.nativeRes == 0 && h > 1080)
+			{
+				const int lines = (w * 10 == h * 16) ? 1200 : 1080; // 16:10 screens keep 1200 lines, the rest 1080
+				w = (int)std::lround((double)w * lines / h) & ~1;
+				h = lines;
+			}
 			double pct = g_cfg.renderScale;
-			if (pct <= 0) pct = std::min(100.0, std::floor(100.0 * std::sqrt(1920.0 * 1080.0 / ((double)w * h)) + 0.5));
+			// auto: about 1.5 MP of scene (1920x1080 output ran 55 fps GPU-bound at 100%; 85% there is ~72% of the pixels)
+			if (pct <= 0) pct = std::min(100.0, std::floor(100.0 * std::sqrt(1.5e6 / ((double)w * h)) + 0.5));
 			pct = std::clamp(pct, 25.0, 100.0);
 			wchar_t v[32];
 			swprintf(v, 32, L"%d", w); WritePrivateProfileStringW(S, L"ResX", v, ini.c_str());
@@ -182,9 +202,12 @@ namespace AliceMod
 			swprintf(v, 32, L"%.6f", pct); WritePrivateProfileStringW(S, L"ScreenPercentage", v, ini.c_str());
 			WritePrivateProfileStringW(S, L"UpscaleScreenPercentage", L"True", ini.c_str());
 			const int oldCap = MaxFPS;
-			MaxFPS = hz; // EnginePointers writes it to MaxSmoothedFrameRate
-			LogF("[display] screen %dx%d at %d Hz: game %dx%d -> %dx%d, 3D scene at %.0f%% (%dx%d, %s), frame cap %d -> %d",
-				w, h, hz, oldW, oldH, w, h, pct, (int)(w * pct / 100), (int)(h * pct / 100),
+			// Over 90 Hz (a 120 Hz TV) the cap is half the refresh: the Deck's GPU can't hold 120 at TV sizes, and 60 on a
+			// 120 Hz screen shows every frame for exactly two refreshes (no uneven pacing).
+			MaxFPS = hz > 90 ? hz / 2 : hz; // EnginePointers writes it to MaxSmoothedFrameRate
+			g_dispW = w; g_dispH = h; g_dispPct = pct;
+			LogF("[display] screen %dx%d at %d Hz: game %dx%d -> %dx%d (%s), 3D scene at %.0f%% (%dx%d, %s), frame cap %d -> %d",
+				sw, sh, hz, oldW, oldH, w, h, g_cfg.nativeRes ? "native" : "up to 1080 lines", pct, (int)(w * pct / 100), (int)(h * pct / 100),
 				g_cfg.renderScale <= 0 ? "auto" : "set", oldCap, MaxFPS);
 		}
 
@@ -577,10 +600,10 @@ namespace AliceMod
 		{
 			const double start = Now();
 			g_rumbleUntil = start + at + 0.3;
-			const double wait = start + at - Now();
+			const double wait = start + at - 0.06 - Now(); // 60 ms ahead of the note: the motor needs time to spin up
 			if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
-			SendRumble(0x5800, 0x2000, 55);
-			std::this_thread::sleep_for(std::chrono::milliseconds(55));
+			SendRumble(0x7000, 0x2C00, 60);
+			std::this_thread::sleep_for(std::chrono::milliseconds(60));
 			SendRumble(0, 0, 0);
 		}
 
@@ -986,6 +1009,10 @@ namespace AliceMod
 				{ Kind::Toggle, L"Match the display", &g_cfg.matchDisplay,
 				  L"At start the game takes the screen's own resolution and refresh rate as its frame cap: the Deck's "
 				  L"screen handheld, the TV's mode when docked. Takes effect the next time the game starts." },
+				{ Kind::Choice, L"Output resolution", &g_cfg.nativeRes,
+				  L"Up to 1080p: fills a 4K TV at 1920x1080 (half each way, so it scales evenly); the Deck's GPU runs "
+				  L"that smoothly. Native: the TV's own 4K, sharper but about 22 fps on the Deck. Next start.",
+				  0, 1, 1, L"", { L"Up to 1080p", L"Native" } },
 				{ Kind::Slider, L"3D render scale", &g_cfg.renderScale,
 				  L"How much of that resolution the 3D scene renders at (menus and text stay sharp). Auto keeps it near "
 				  L"1080p worth of pixels, so a 4K TV runs like 1080p. Takes effect the next time the game starts.",
@@ -1647,6 +1674,15 @@ namespace AliceMod
 
 	bool BlockGameRumble() { return Now() < g_rumbleUntil.load(); }
 
+	bool DisplayOverride(int& w, int& h)
+	{
+		if (g_dispW <= 0) return false;
+		static int s_logged = 0;
+		if (s_logged++ < 4 && (w != g_dispW || h != g_dispH)) Log("[display] viewport %dx%d -> %dx%d (the screen's mode)", w, h, g_dispW, g_dispH);
+		w = g_dispW; h = g_dispH;
+		return true;
+	}
+
 	void OnUnlock(int achvId)
 	{
 		char why[32];
@@ -1743,6 +1779,20 @@ namespace AliceMod
 		Probe::GameFrame();
 		g_lastTickAt = Now();
 		if (g_openTrace.load()) ReportOpens();
+
+		if (g_dispW > 0 && g_State.AlicePlayerController)
+		{
+			static bool s_scaled = false;
+			if (!s_scaled)
+			{
+				s_scaled = true;
+				wchar_t cmd[96];
+				swprintf(cmd, 96, L"SCALE SET ScreenPercentage %.0f", g_dispPct);
+				g_State.AlicePlayerController->ConsoleCommand(FString(cmd), false);
+				g_State.AlicePlayerController->ConsoleCommand(FString(L"SCALE SET UpscaleScreenPercentage True"), false);
+				Log("[display] %ls", cmd);
+			}
+		}
 
 		if (const int want = g_physxWanted.exchange(-1); want >= 0 && g_State.AliceEngine)
 		{

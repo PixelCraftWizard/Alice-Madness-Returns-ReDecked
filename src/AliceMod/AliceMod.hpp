@@ -17,6 +17,8 @@ namespace AliceMod
 	void FilterPad(XINPUT_STATE* state, bool connected);
 	// True while the unlock pattern plays: the game's own rumble writes are dropped.
 	bool BlockGameRumble();
+	// MatchDisplay: the screen's mode for the game viewport (ResolutionHook's UpdateViewportRHI)
+	bool DisplayOverride(int& w, int& h);
 
 	void OnUnlock(int achvId);                       // a new achievement toast was pushed
 

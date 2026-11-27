@@ -5,6 +5,8 @@ safetyhook::InlineHook UpdateViewportRHI;
 
 static void __fastcall UpdateViewportRHI_Hook(int thisp, int, int bDestroyed, int NewSizeX, int NewSizeY, bool bNewIsFullscreen)
 {
+	if (!bDestroyed && !BorderlessFullscreenEnabled && bNewIsFullscreen) AliceMod::DisplayOverride(NewSizeX, NewSizeY);
+
 	if (BorderlessFullscreenEnabled && !bDestroyed)
 	{
 		int width = 0, height = 0;
@@ -46,7 +48,7 @@ static void __fastcall UpdateViewportRHI_Hook(int thisp, int, int bDestroyed, in
 
 void ApplyResolutionHook()
 {
-	if (!FontScaling && !FixAspectRatio && !BorderlessFullscreenEnabled) return;
+	// AliceMod's MatchDisplay needs the hook too (FixAspectRatio is on by default, so this changes nothing then)
 
 	UpdateViewportRHI = HookHelper::CreateHook((void*)GetAddress(Addr::UpdateViewportRHI), &UpdateViewportRHI_Hook);
 }
