@@ -72,12 +72,14 @@ cp "$HERE/assets/ReDecked/plate.png" "$WIN32/ReDecked/plate.png"
 say "ReDecked title nameplate installed"
 
 # ---- console achievement sounds, from this Deck's Decky AudioLoader packs if they're installed (never shipped) ------
-SND="$HOME/homebrew/sounds"; [ -d "$SND" ] || SND="$HOME/Documents/homebrew/sounds"
 if command -v ffmpeg >/dev/null; then
     for pair in "x360|Xbox 360 UI/Achievement.wav" "xone|Xbox One Sound Pack/deck_ui_achievement_toast.wav" \
                 "ps3|XMB/deck_ui_achievement_toast.wav"; do
-        n=${pair%%|*}; src="$SND/${pair#*|}"
-        [ -f "$src" ] || continue
+        n=${pair%%|*}; src=""
+        for d in "$HOME/homebrew/sounds" "$HOME/Documents/homebrew/sounds"; do   # AudioLoader has used both
+            [ -f "$d/${pair#*|}" ] && { src="$d/${pair#*|}"; break; }
+        done
+        [ -n "$src" ] || continue
         mkdir -p "$WIN32/Achievements/sounds"
         ffmpeg -v error -y -i "$src" -map_metadata -1 -ac 2 -ar 44100 -c:a pcm_s16le "$WIN32/Achievements/sounds/$n.wav" \
             && say "Achievement sound $n.wav made from your AudioLoader pack"
