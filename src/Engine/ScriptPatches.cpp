@@ -294,6 +294,7 @@ static int32_t DesiredControllerIconSet()
 {
 	if (UsePS3ControllerIcons == 1) return 2; // Xbox 360 icons
 	if (UsePS3ControllerIcons == 2) return 3; // PS3 icons
+	if (UsePS3ControllerIcons == 3) return 2; // Steam Deck: the Xbox frames, drawn with mods\SteamDeckPrompts
 	return (ControllerHelper::GetGamepadStyle() == ControllerHelper::GamepadStyle::PlayStation) ? 3 : 2;
 }
 

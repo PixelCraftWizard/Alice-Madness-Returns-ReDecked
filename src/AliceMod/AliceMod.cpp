@@ -41,6 +41,7 @@ namespace AliceMod
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
 			double dxvkTexMem = 1024.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100), -1 = leave DXVK's default
 			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
+			double prompts = 0.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -131,6 +132,7 @@ namespace AliceMod
 		{
 			for (const Key& k : kKeys)
 				*k.value = std::clamp((double)IniHelper::ReadFloat("AliceMod", k.name, (float)*k.value), k.lo, k.hi);
+			g_cfg.prompts = std::clamp(UsePS3ControllerIcons, 0, 3);
 			ApplyToastLook();
 		}
 
@@ -144,6 +146,7 @@ namespace AliceMod
 				else snprintf(buf, sizeof(buf), "%.2f", v);
 				IniHelper::iniReader["AliceMod"][k.name] = buf;
 			}
+			IniHelper::iniReader["Input"]["UsePS3ControllerIcons"] = std::to_string((int)g_cfg.prompts);
 			try { IniHelper::Save(); } catch (...) {}
 		}
 
@@ -595,6 +598,10 @@ namespace AliceMod
 				{ Kind::Toggle, L"Game FOV in cutscenes", &g_cfg.cutsceneFov,
 				  L"Cutscenes use the game's own view, so a wide field of view does not show past the edges of the "
 				  L"scenery. Gameplay keeps the field of view above." },
+				{ Kind::Choice, L"Button prompts", &g_cfg.prompts,
+				  L"Which controller's buttons the game shows. Steam Deck: dark A/B/X/Y and L1/R1/L2/R2, takes effect "
+				  L"the next time the game starts (the others change at once).",
+				  0, 3, 1, L"", { L"Auto", L"Xbox 360", L"PlayStation 3", L"Steam Deck" } },
 				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
@@ -694,6 +701,12 @@ namespace AliceMod
 				return;
 			}
 			Log("[menu] %ls = %.2f", item.label, *item.value);
+			if (item.value == &g_cfg.prompts)
+			{
+				static const int atStart = UsePS3ControllerIcons;
+				UsePS3ControllerIcons = (int)g_cfg.prompts;
+				if ((atStart == 3) != (UsePS3ControllerIcons == 3)) Log("[menu] Steam Deck prompts change at the next start");
+			}
 			ApplyToastLook();
 			SaveSettings();
 		}
