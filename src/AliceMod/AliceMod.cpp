@@ -58,10 +58,10 @@ namespace AliceMod
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
-			double introBright = 115.0; // % brightness of the startup logo movies
-			double introSat = 150.0;    // % colour (saturation) of the startup logo movies
+			double introBright = 125.0; // % brightness of the startup logo movies
+			double introSat = 160.0;    // % colour (saturation) of the startup logo movies
 			double cheshireInvert = 1.0; // the EA intro's Cheshire Cat with its colours inverted (black stays black)
-			double plateX = 50.0, plateY = 14.0, plateW = 31.0; // ReDecked title plate: centre x/y and width, % of the screen
+			double plateX = 50.0, plateY = 67.5, plateW = 24.6; // ReDecked title plate: centre x/y and width, % of the screen
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
