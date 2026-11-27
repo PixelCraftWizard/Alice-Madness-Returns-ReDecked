@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds dinput8.dll (MadnessPatch + AliceMod) on Linux with clang-cl + lld-link and the MSVC CRT / Windows SDK from xwin.
-# Usage: build-linux.sh [TOOLS_DIR]   (default: the SD card folder holding LLVM-*/ and winsdk/)
+# Usage: build-linux.sh TOOLS_DIR   (the folder holding LLVM-*/ and winsdk/; or set ALICEMOD_TOOLS)
 set -euo pipefail
-TOOLS=${1:-/run/media/deck/Neptune/alicemod-tools}
+TOOLS=${1:-${ALICEMOD_TOOLS:?usage: build-linux.sh TOOLS_DIR (holds LLVM-*/ and winsdk/), or set ALICEMOD_TOOLS}}
 SRC=$(cd "$(dirname "$0")" && pwd)
 LLVM=$(echo "$TOOLS"/LLVM-*/bin)
 SDK=$TOOLS/winsdk
