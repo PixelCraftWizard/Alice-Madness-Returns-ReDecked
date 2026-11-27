@@ -55,6 +55,7 @@ namespace AliceMod
 			double nativeRes = 0.0;    // MatchDisplay output: 0 = up to 1080 lines (the screen's aspect), 1 = the screen's own
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
+			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -79,6 +80,7 @@ namespace AliceMod
 			{ "MatchDisplayNative", &g_cfg.nativeRes, 0, 1 },
 			{ "MenuRatchetTicks", &g_cfg.menuTicks, 0, 2 },
 			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
+			{ "DeathRumbleLevel", &g_cfg.deathBoom, 0, 3 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -662,6 +664,35 @@ namespace AliceMod
 			SendRumble(0, 0, 0);
 		}
 
+		// Death: one heavy hit with her scream, then a shorter roll-off than Hysteria's.
+		void DeathBoom(int level)
+		{
+			const double k = level >= 3 ? 1.0 : level == 2 ? 0.7 : 0.42;
+			auto amp = [&](double v) { return uint16_t(std::clamp(v * k, 0.0, 1.0) * 0xFFFF); };
+			HoldRumble(Now() + 1.4);
+			SendRumble(amp(1.0), amp(1.0), 450);
+			std::this_thread::sleep_for(std::chrono::milliseconds(430));
+			for (int step = 0; step < 18; ++step)
+			{
+				const double t = 1.0 - step / 18.0;
+				SendRumble(amp(0.9 * t + 0.05), amp(0.6 * t * t), 80);
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			SendRumble(0, 0, 0);
+		}
+
+		std::atomic<double> g_deathAt{ 0.0 };
+		void OnAliceDeath(const char* how)
+		{
+			const double now = Now();
+			if (now - g_deathAt.load() < 4.0) return; // one death, one boom (the event and the health check both see it)
+			g_deathAt = now;
+			Log("[haptics] Alice died (%s)%s", how, g_cfg.deathBoom != 0 ? ": boom" : "");
+			if (g_cfg.deathBoom != 0) std::thread(DeathBoom, (int)g_cfg.deathBoom).detach();
+		}
+		UFunction* g_deadBegin = nullptr;      // AlicePlayerController.Dead.BeginState: plays DeathSound as she dies
+		UFunction* g_deathParticles = nullptr; // AlicePawn.PlayDeathParticleAndSound: DeathSoundFX, later (logged only)
+
 		// The pause menu (Start in play): its flash calls AliceGfxMovie_inGameMenu.PlaySound(Index) with the name of
 		// the sound for each step (script in AliceGame.u: "HandMoveSound", "HandMoveBigSound", "SliderSound",
 		// "OptionHighLightSound", plus Open/Close/Select/SelectBack/StartPage/UpgradeWeaponSuccess, which get no tick).
@@ -1088,6 +1119,10 @@ namespace AliceMod
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
 				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
+				{ Kind::Action, L"Wipe achievements", nullptr,
+				  L"Locks every achievement again and clears their progress, for this game profile. Press A twice to "
+				  L"confirm. Achievements your current save already proves (finished chapters, kill counts) come back "
+				  L"when the game next checks them: start a new game for a completely fresh run." },
 				{ Kind::Choice, L"Popup style", &g_cfg.toastStyle,
 				  L"How the unlock popup looks; each style plays its own sound. Vibration works with every style.",
 				  0, 5, 1, L"", { L"Alice", L"Xbox 360", L"Xbox One / Series X", L"PS3", L"PS4", L"PS5" } },
@@ -1112,6 +1147,9 @@ namespace AliceMod
 				  L"A big boom of vibration the moment Hysteria starts: two heavy hits, then a rumble rolling away. "
 				  L"If it still feels small, raise the Deck's own vibration strength in Steam settings.",
 				  0, 3, 1, L"", { L"Off", L"Weak", L"Medium", L"Strong" } },
+				{ Kind::Choice, L"Death rumble", &g_cfg.deathBoom,
+				  L"A heavy boom of vibration when Alice dies, with her scream.",
+				  0, 3, 1, L"", { L"Off", L"Weak", L"Medium", L"Strong" } },
 				{ Kind::Header, L"Speed" },
 				{ Kind::Toggle, L"Hold B to fast-forward", &g_cfg.ff,
 				  L"Hold B for 2 seconds to speed up any scene, including talks with no skip prompt; let go to return to "
@@ -1130,6 +1168,7 @@ namespace AliceMod
 			return items;
 		}
 
+		double g_wipeArmedAt = 0.0, g_wipedAt = 0.0; // Wipe achievements: first press arms it for 4 s
 		std::atomic<int> g_physxWanted{ -1 };
 		std::atomic<bool> g_open{ false };
 		bool g_swallow = false;        // after closing: the game sees a neutral pad until everything is let go
@@ -1179,7 +1218,16 @@ namespace AliceMod
 				break;
 			case Kind::Action:
 				if (dir <= 0) return;
-				if (wcscmp(item.label, L"Open achievements list") == 0)
+				if (wcscmp(item.label, L"Wipe achievements") == 0)
+				{
+					const double now = Now();
+					if (now - g_wipeArmedAt > 4.0) { g_wipeArmedAt = now; Log("[menu] wipe achievements: press again to confirm"); return; }
+					g_wipeArmedAt = 0.0;
+					const bool saved = AchievementOverlay::WipeAchievements();
+					g_wipedAt = now;
+					Log("[menu] achievements wiped%s", saved ? " and saved" : " (no profile loaded yet: in memory only)");
+				}
+				else if (wcscmp(item.label, L"Open achievements list") == 0)
 				{
 					SetOpen(false, "open achievements list");
 					AchievementOverlay::g_visible = true;
@@ -1417,7 +1465,10 @@ namespace AliceMod
 			case Kind::Choice: return item.choices[std::clamp((int)*item.value, 0, (int)item.choices.size() - 1)];
 			case Kind::Toggle: return *item.value != 0 ? L"On" : L"Off";
 			case Kind::Action:
-				return wcscmp(item.label, L"Open achievements list") == 0 ? L"View achievements" : L"Play";
+				if (wcscmp(item.label, L"Open achievements list") == 0) return L"View achievements";
+				if (wcscmp(item.label, L"Wipe achievements") == 0)
+					return Now() - g_wipedAt < 3.0 ? L"Wiped" : Now() - g_wipeArmedAt < 4.0 ? L"Press A again" : L"Wipe";
+				return L"Play";
 			default: break;
 			}
 			return buf;
@@ -1706,6 +1757,10 @@ namespace AliceMod
 		g_updateCam = UFunction::FindFunction("Function AliceGame.AlicePlayerCamera.UpdateCamera");
 		Log("[alice] camera update %s", g_updateCam ? "found" : "NOT found (no FOV change)");
 		g_pauseMenuSound = UFunction::FindFunction("Function AliceGame.AliceGfxMovie_inGameMenu.PlaySound");
+		g_deadBegin = UFunction::FindFunction("Function AliceGame.AlicePlayerController.Dead.BeginState");
+		g_deathParticles = UFunction::FindFunction("Function AliceGame.AlicePawn.PlayDeathParticleAndSound");
+		Log("[haptics] death events: Dead.BeginState %s, PlayDeathParticleAndSound %s", g_deadBegin ? "found" : "NOT found",
+			g_deathParticles ? "found" : "NOT found");
 		Log("[haptics] pause menu PlaySound %s", g_pauseMenuSound ? "found" : "NOT found (no ratchet ticks)");
 		if (g_State.AliceEngine)
 		{
@@ -1801,6 +1856,9 @@ namespace AliceMod
 
 	void BeforeEvent(void* object, UFunction* function, void* params)
 	{
+		if (function && function == g_deadBegin) OnAliceDeath("Dead state");
+		if (function && function == g_deathParticles)
+			Log("[haptics] death particles + DeathSoundFX, %.2f s after the death", Now() - g_deathAt.load());
 		if (function && function == g_pauseMenuSound && params)
 		{
 			const std::string snd = ((UAliceGfxMovie_inGameMenu_execPlaySoundWin_Params*)params)->Index.ToString();
@@ -1931,6 +1989,10 @@ namespace AliceMod
 			static AAlicePawn* s_hysteriaPawn = nullptr;
 			AAlicePawn* pawn = pc ? pc->MyAlicePawn : nullptr;
 			const bool on = pawn && pawn->bInHysteriaMode;
+			static bool s_alive = true;
+			const bool alive = !pawn || pawn->Health > 0;
+			if (pawn && s_alive && !alive) OnAliceDeath("health 0");
+			s_alive = alive;
 			if (pawn != s_hysteriaPawn) { s_hysteriaPawn = pawn; s_hysteria = on; } // a new pawn: no boom for its state
 			else if (on != s_hysteria)
 			{

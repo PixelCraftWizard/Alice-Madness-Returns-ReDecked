@@ -280,6 +280,23 @@ namespace AchievementOverlay
         return true;
     }
 
+    // AliceMod: lock everything again and clear progress (and the steam-vent timer), then save the empty state, so the
+    // profile's file exists and the one-time import from the save does not run again. False if no profile is loaded.
+    inline bool WipeAchievements()
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        g_unlockedBits = 0;
+        g_unlocked.assign(std::max<size_t>(g_unlocked.size(), 64), false);
+        g_current.assign(g_current.size(), 0);
+        g_maxOverride.clear();
+        g_ventDuration = 0.0f;
+        g_ventNeedsApply = true;
+        if (g_achievementFilePath.empty()) return false;
+        SaveAchievementBits();
+        g_achievementFileLoaded = true;
+        return true;
+    }
+
     // Point the overlay at a profile's Achievements.txt and load it.
     // Returns true when the file is not there yet, meaning the caller should import from the save
     inline bool InitAchievementFile(const std::filesystem::path& folder)
