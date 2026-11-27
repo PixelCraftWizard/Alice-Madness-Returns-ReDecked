@@ -41,13 +41,10 @@ say "Backed up what was there to $(basename "$BK")"
 
 # ---- the mod -----------------------------------------------------------------------------------------------------
 cp "$HERE/dinput8.dll" "$WIN32/dinput8.dll"
-if [ -f "$WIN32/MadnessPatch.ini" ] && grep -q '^\[AliceMod\]' "$WIN32/MadnessPatch.ini"; then
-    say "Kept your existing settings (MadnessPatch.ini)"
-else
-    cp "$HERE/MadnessPatch.ini" "$WIN32/MadnessPatch.ini"
-    sed -i 's/^UsePS3ControllerIcons = .*/UsePS3ControllerIcons = 3/' "$WIN32/MadnessPatch.ini"   # Steam Deck prompts
-    say "Installed the settings with Steam Deck button prompts on"
-fi
+# Always the ReDecked settings (the tuned Steam Deck setup); an older MadnessPatch.ini is in the backup folder.
+cp "$HERE/MadnessPatch.ini" "$WIN32/MadnessPatch.ini"
+sed -i 's/^UsePS3ControllerIcons = .*/UsePS3ControllerIcons = 3/' "$WIN32/MadnessPatch.ini"   # Steam Deck prompts
+say "Installed the ReDecked settings (Steam Deck button prompts on)"
 mkdir -p "$WIN32/Achievements"
 cp -r "$HERE/Achievements/." "$WIN32/Achievements/"
 say "Installed MadnessPatch + AliceMod and the achievement files"
@@ -73,6 +70,19 @@ python3 -I "$HERE/tools/ReDecked/wordmark.py" "$GAME/AliceGame/CookedPC/GFx/Alic
 say "ReDecked wordmark drawn from the game's title font"
 cp "$HERE/assets/ReDecked/plate.png" "$WIN32/ReDecked/plate.png"
 say "ReDecked title nameplate installed"
+
+# ---- console achievement sounds, from this Deck's Decky AudioLoader packs if they're installed (never shipped) ------
+SND="$HOME/homebrew/sounds"; [ -d "$SND" ] || SND="$HOME/Documents/homebrew/sounds"
+if command -v ffmpeg >/dev/null; then
+    for pair in "x360|Xbox 360 UI/Achievement.wav" "xone|Xbox One Sound Pack/deck_ui_achievement_toast.wav" \
+                "ps3|XMB/deck_ui_achievement_toast.wav"; do
+        n=${pair%%|*}; src="$SND/${pair#*|}"
+        [ -f "$src" ] || continue
+        mkdir -p "$WIN32/Achievements/sounds"
+        ffmpeg -v error -y -i "$src" -map_metadata -1 -ac 2 -ar 44100 -c:a pcm_s16le "$WIN32/Achievements/sounds/$n.wav" \
+            && say "Achievement sound $n.wav made from your AudioLoader pack"
+    done
+fi
 
 # ---- Steam's own achievement sound for the Steam popup style, from this Deck's Steam install ----------------------
 if [ -f "$STEAM/steamui/sounds/deck_ui_achievement_toast.wav" ]; then
@@ -109,6 +119,14 @@ else
 fi
 
 # ---- every startup logo skippable on its own (a press skips only the logo on screen) ------------------------------
+# The game's defaults file (so it holds before the first start, when the Proton prefix doesn't exist yet) ...
+DEF="$GAME/AliceGame/Config/DefaultEngine.ini"
+if [ -f "$DEF" ] && ! grep -q '^+SkippableMovies=Intro_EA.bik' "$DEF"; then
+    cp -p "$DEF" "$BK/DefaultEngine.ini"
+    sed -i '/^;+SkippableMovies=Intro_Nvidia.bik/a +SkippableMovies=Intro_EA.bik\r\n+SkippableMovies=Intro_SH.bik\r\n+SkippableMovies=TechLogo_Short.bik\r' "$DEF"
+    sed -i 's/^+SkipEALogoTime=[0-9.]*/+SkipEALogoTime=0.5/' "$DEF"
+fi
+# ... and the player's own copy in the prefix, if the game has been started before
 ENGINE="$LIB/steamapps/compatdata/$APPID/pfx/drive_c/users/steamuser/Documents/My Games/Alice Madness Returns/AliceGame/Config/AliceEngine.ini"
 if [ -f "$ENGINE" ]; then
     cp -p "$ENGINE" "$BK/AliceEngine.ini"

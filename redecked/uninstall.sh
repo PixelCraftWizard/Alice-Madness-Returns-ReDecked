@@ -21,6 +21,7 @@ BK=$(ls -d "$WIN32"/ReDecked-backup-* 2>/dev/null | sort | head -1 || true)   # 
 rm -f "$WIN32/dinput8.dll"; rm -rf "$WIN32/mods/SteamDeckPrompts" "$WIN32/mods/ReDeckedTitle" "$WIN32/ReDecked"
 if [ -n "$BK" ]; then
     for f in dinput8.dll MadnessPatch.ini; do [ -e "$BK/$f" ] && cp -p "$BK/$f" "$WIN32/"; done
+    [ -e "$BK/DefaultEngine.ini" ] && cp -p "$BK/DefaultEngine.ini" "$GAME/AliceGame/Config/DefaultEngine.ini"
     [ -d "$BK/Achievements" ] && { rm -rf "$WIN32/Achievements"; cp -rp "$BK/Achievements" "$WIN32/"; }
     [ -d "$BK/mods/SteamDeckPrompts" ] && cp -rp "$BK/mods/SteamDeckPrompts" "$WIN32/mods/"
     # what ReDecked added to a game that had none of it

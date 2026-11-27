@@ -11,6 +11,7 @@ import sys, os, struct
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from upkparse import Pkg
 from deckart import MENU_OFFSET as M
+import poitext
 
 # movie: {shape id: (old bitmap, new bitmap, (scale x, scale y) in twips per image px, (tx, ty) in px)}
 # Menu pill sits in the START texture's logical [M..M+53]x[M..M+42], as the Back pill sits at [0..53]x[0..42] in its image.
@@ -95,6 +96,12 @@ def main():
         print(e['name'], 'swf at +%d' % swf)
         patch_movie(blob, swf, PATCH[e['name']])
         assert len(blob) == e['size']
+        if e['name'] == 'HUD':  # green "look at this" hint: LT -> L2 (changes the movie's length)
+            assert swf == 32 and blob[4:8] == struct.pack('<i', P.names.index('RawData'))
+            newswf = poitext.relabel(bytes(blob[swf:swf + n]))
+            sz_off = 4 + 16  # RawData ArrayProperty: name, 0, type, 0, size, index
+            struct.pack_into('<i', blob, sz_off, len(newswf) + 4)
+            blob = blob[:28] + struct.pack('<i', len(newswf)) + newswf + blob[swf + n:]
         open(os.path.join(mods, 'AliceGameUI', 'GFxMovieInfo', f'{e["name"]}.{e["name"]}.bin'), 'wb').write(blob)
 
 if __name__ == '__main__':
