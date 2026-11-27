@@ -51,7 +51,7 @@ namespace AliceMod
 			double prompts = 3.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
 			double matchDisplay = 1.0; // at start: resolution + frame cap from the screen's current mode
 			double renderScale = 0.0;  // % of the output resolution the 3D scene renders at; 0 = auto
-			double physx = 0.0;        // the engine's PhysXLevel (0 off/low, 1 medium, 2 high); not an [AliceMod] key
+			double physx = 2.0;        // [AliceMod] PhysXLevel (0 off/low, 1 medium, 2 high), applied to the engine at start
 			double mallocSpin = 4000;  // spin count for the engine's malloc lock (0 = the game's default, no spinning)
 			double introMinShow = 0.8; // s each startup logo stays on screen (from its first frame) before a press stops it
 			double nativeRes = 0.0;    // MatchDisplay output: 0 = up to 1080 lines (the screen's aspect), 1 = the screen's own
@@ -94,6 +94,7 @@ namespace AliceMod
 			{ "IntroBrightness", &g_cfg.introBright, 100, 150 },
 			{ "IntroColour", &g_cfg.introSat, 100, 175 },
 			{ "InvertCheshireCat", &g_cfg.cheshireInvert, 0, 1 },
+			{ "PhysXLevel", &g_cfg.physx, 0, 2 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -1820,8 +1821,10 @@ namespace AliceMod
 		Log("[haptics] pause menu PlaySound %s", g_pauseMenuSound ? "found" : "NOT found (no ratchet ticks)");
 		if (g_State.AliceEngine)
 		{
-			g_cfg.physx = std::clamp(g_State.AliceEngine->PhysXLevel, 0, 2);
-			Log("[physx] PhysXLevel %d at start", g_State.AliceEngine->PhysXLevel);
+			// ReDecked's choice wins over the engine ini (a fresh Proton prefix starts at 0): Tick applies it through the
+			// game's own handler and writes it to AliceEngine.ini, so later starts already have it.
+			Log("[physx] PhysXLevel %d at start, ReDecked setting %d", g_State.AliceEngine->PhysXLevel, (int)g_cfg.physx);
+			if (g_State.AliceEngine->PhysXLevel != (int)g_cfg.physx) g_physxWanted = (int)g_cfg.physx;
 		}
 	}
 
