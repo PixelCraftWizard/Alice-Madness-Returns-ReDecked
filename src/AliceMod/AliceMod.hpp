@@ -43,10 +43,7 @@ namespace AliceMod
 	// Stutter probe (StutterProbe.cpp): heartbeats; a watchdog logs what the threads do while one stalls.
 	namespace Probe
 	{
-		void Start();
-		void GameFrame();   // engine tick
 		void RenderFrame(); // after Present
-		void MovieFrame();  // a Bink frame drawn
 		bool Presented();   // the first Present has happened
 	}
 }

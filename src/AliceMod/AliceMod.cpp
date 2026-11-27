@@ -38,7 +38,6 @@ namespace AliceMod
 			double introSkip = 1.0;    // a press skips the intro movie on screen (read by IntroSkip.cpp at start)
 			double ff = 1.0;           // hold B for 2 s to run the game faster
 			double ffSpeed = 8.0;      // x, 2..8
-			double probe = 1.0;        // stutter probe (StutterProbe.cpp), read at start
 			double toastStyle = 6.0;   // AchievementOverlay::g_toastStyle (6 = Steam's own toast)
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
@@ -67,7 +66,6 @@ namespace AliceMod
 			{ "PressToSkipIntros", &g_cfg.introSkip, 0, 1 },
 			{ "HoldBFastForward", &g_cfg.ff, 0, 1 },
 			{ "FastForwardSpeed", &g_cfg.ffSpeed, 2, 8 },
-			{ "LogStutters", &g_cfg.probe, 0, 1 },
 			{ "AchievementStyle", &g_cfg.toastStyle, 0, 6 },
 			{ "AchievementPosition", &g_cfg.toastCorner, 0, 6 },
 			{ "Bloom", &g_cfg.bloom, 0, 100 },
@@ -1006,7 +1004,7 @@ namespace AliceMod
 
 		void TraceOpens()
 		{
-			g_openTrace = g_cfg.probe != 0;
+			g_openTrace = false;
 			g_mainTid = GetCurrentThreadId();
 			g_createFileHook = HookHelper::CreateHookAPI(L"kernel32.dll", "CreateFileW", &CreateFileW_Own);
 			if (!g_createFileHook) { g_openTrace = false; Log("[files] CreateFileW trace hook failed"); }
@@ -1192,10 +1190,6 @@ namespace AliceMod
 				{ Kind::Toggle, L"Fast title screen", &g_cfg.titleFast,
 				  L"The title screen's opening animation plays quickly, so Press Start works within a moment instead of "
 				  L"after about 5 seconds. Every frame of the animation still plays, just faster." },
-				{ Kind::Header, L"Diagnostics" },
-				{ Kind::Toggle, L"Log stutters", &g_cfg.probe,
-				  L"Writes what the game was doing during each hitch or frozen loading screen to AliceMod.log. "
-				  L"Takes effect the next time the game starts." },
 			};
 			return items;
 		}
@@ -1761,7 +1755,6 @@ namespace AliceMod
 
 	void Apply()
 	{
-		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
 		LoadSettings();
 		ConfigureDXVK();
 		DisableAmp();
@@ -1780,7 +1773,6 @@ namespace AliceMod
 			g_xinputSet = HookHelper::CreateHookAPI(L"XINPUT1_3.dll", "XInputSetState", &XInputSetState_Own);
 		}
 		std::thread([] { for (int i = 0; i < 6; i++) CueWav(i); }).detach(); // synthesise the sounds ahead of the first unlock
-		if (g_cfg.probe != 0) Probe::Start();
 		BlackUntilFirstFrame();
 	}
 
@@ -2004,7 +1996,6 @@ namespace AliceMod
 
 	void Tick()
 	{
-		Probe::GameFrame();
 		g_lastTickAt = Now();
 		if (g_openTrace.load()) ReportOpens();
 
