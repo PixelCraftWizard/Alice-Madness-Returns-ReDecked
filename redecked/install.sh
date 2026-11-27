@@ -108,5 +108,16 @@ else
     echo '        WINEDLLOVERRIDES="dinput8=n,b" %command%'
 fi
 
+# ---- every startup logo skippable on its own (a press skips only the logo on screen) ------------------------------
+ENGINE="$LIB/steamapps/compatdata/$APPID/pfx/drive_c/users/steamuser/Documents/My Games/Alice Madness Returns/AliceGame/Config/AliceEngine.ini"
+if [ -f "$ENGINE" ]; then
+    cp -p "$ENGINE" "$BK/AliceEngine.ini"
+    if ! grep -q '^SkippableMovies=Intro_EA.bik' "$ENGINE"; then
+        sed -i '/^\[FullScreenMovie\]/a SkippableMovies=Intro_EA.bik\r\nSkippableMovies=Intro_SH.bik\r\nSkippableMovies=TechLogo_Short.bik\r' "$ENGINE"
+    fi
+    sed -i 's/^SkipEALogoTime=[0-9.]*/SkipEALogoTime=0.5/' "$ENGINE"
+    say "Startup logos: each one can be skipped with a press"
+fi
+
 say "Done! Start Alice from Steam. In game: L3 + R3 (or F1) opens the ReDecked settings."
 echo "    To undo everything: run uninstall.sh"

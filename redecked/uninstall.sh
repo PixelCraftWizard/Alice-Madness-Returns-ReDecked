@@ -27,6 +27,10 @@ if [ -n "$BK" ]; then
     [ -e "$BK/MadnessPatch.ini" ] || rm -f "$WIN32/MadnessPatch.ini"
     [ -d "$BK/Achievements" ] || rm -rf "$WIN32/Achievements"
     rmdir "$WIN32/mods" 2>/dev/null || true
+    ENGINE="$LIB/steamapps/compatdata/$APPID/pfx/drive_c/users/steamuser/Documents/My Games/Alice Madness Returns/AliceGame/Config/AliceEngine.ini"
+    if [ -f "$ENGINE" ]; then   # undo only the logo-skip lines, keep the player's own settings in that file
+        sed -i -e '/^SkippableMovies=\(Intro_EA\|Intro_SH\|TechLogo_Short\)\.bik\r\?$/d' -e 's/^SkipEALogoTime=0\.5/SkipEALogoTime=6.0/' "$ENGINE"
+    fi
     say "Restored the files from $(basename "$BK")"
 fi
 if [ ! -e "$WIN32/dinput8.dll" ]; then

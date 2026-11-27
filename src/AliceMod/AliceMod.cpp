@@ -45,7 +45,7 @@ namespace AliceMod
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
-			double dxvkTexMem = 0.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100); 0 = managed textures in GPU-visible
+			double dxvkTexMem = 512.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100); 0 = managed textures in GPU-visible
 			                        // buffers (no file-mapping staging copies, no 10 MB/submission upload throttle), -1 = leave DXVK's default
 			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
 			double prompts = 3.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
