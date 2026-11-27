@@ -3,37 +3,73 @@
 A Steam Deck edition of [MadnessPatch](https://github.com/Wemino/MadnessPatch) for the Steam version of
 *Alice: Madness Returns*, with an extra layer of Deck-focused features (AliceMod).
 
-## Features
+## Install on a Steam Deck (easy steps)
 
-- **Steam Deck button prompts** (default): the Xbox prompts redrawn with Deck shoulder labels and View/Menu glyphs, and a
-  Steam Deck drawing on the Controls page. Built on your Deck from your own copy of the game.
-- **PC Settings overlay**: press **L3 + R3** (or **F1**) in game.
-- **Fast title screen**: the title animation plays quickly, so "Press START" works almost at once.
-- **Skippable intro logos**: one press per logo, and each still shows briefly.
-- **Punchier intro movies**: brighter, more vivid logos, and an inverted Cheshire Cat in the EA intro (adjustable).
-- **Hold B to fast-forward** any scene.
-- **Field of view and bloom** settings, plus the game's own FOV in cutscenes.
-- **Achievement popups**: several styles (Steam, Xbox 360, Xbox One/Series, PS3/PS4/PS5, Alice) and an achievements list.
-- **Rumble**: on unlocks, Hysteria and deaths, and menu ratchet ticks.
-- **Performance and loading fixes**: shorter loading-screen freezes, fewer in-game hitches, resolution and frame cap
-  matched to the screen.
-- **The ReDecked nameplate** on the title screen.
+You only do this once. It takes about 5 minutes.
 
-## Install (Steam Deck / Linux, Proton)
+1. **Play Alice once.** In Steam, start *Alice: Madness Returns*, wait for the title screen, then quit the game.
+2. **Go to Desktop Mode.** Press the **STEAM** button, choose **Power**, then **Switch to Desktop**.
+3. **Download ReDecked.** Open the web browser, go to this page's **[Releases](../../releases)**, and click
+   **ReDecked.zip**. It goes into your **Downloads** folder.
+4. **Unzip it.** Open **Dolphin** (the blue folder icon on the bottom bar), click **Downloads**, then right-click
+   **ReDecked.zip** and choose **Extract → Extract archive here**.
+5. **Run the installer.** Open the new **ReDecked** folder and double-click **Install ReDecked**.
+   If a box asks whether you trust it, click **Continue** (or **Execute**).
+6. **Wait.** A window shows the progress. When it says **Done!**, close it.
+7. **Go back and play.** Double-click **Return to Gaming Mode** on the desktop and start Alice as usual.
 
-1. Install *Alice: Madness Returns* from Steam and start it once, then quit.
-2. Download `ReDecked.zip` from the [Releases](../../releases) page and extract it anywhere.
-3. In Desktop Mode, run **Install ReDecked** (or `./install.sh` in a terminal).
+In the game, press **L3 + R3** (click both sticks) to open the ReDecked settings.
 
-The installer finds the game in any Steam library, including the SD card. It then:
-- backs up everything it replaces to `Binaries/Win32/ReDecked-backup-<date>/`;
-- builds the button prompts from your game files;
-- tells Proton to load the mod. No launch options are needed.
+**To remove it:** open the ReDecked folder again in Desktop Mode, right-click **uninstall.sh** and choose
+**Run In Konsole**. Your game goes back to how it was.
 
-To remove everything, run `./uninstall.sh`.
+## Everything ReDecked adds
 
-> No game files are included. The button prompts, the wordmark and the Steam achievement sound are made on your Deck from
-> your own game and Steam install.
+These come on top of everything [MadnessPatch](README-MadnessPatch.md) already does.
+
+**Steam Deck look**
+- Steam Deck button prompts by default: L1/R1/L2/R2 instead of LB/RB/LT/RT, plus the Deck's View and Menu buttons.
+- A Steam Deck drawing on the Controls page instead of the Xbox 360 controller.
+- Prompt choice in the settings: Auto, Xbox 360, PlayStation 3 or Steam Deck (applies after a restart).
+- The ReDecked nameplate on the title screen, under the game's logo.
+
+**Settings menu (L3 + R3, or F1 on a keyboard)**
+- An in-game settings overlay in the game's own style, which works with the controller.
+- Display: field of view, the game's own FOV in cutscenes, button prompts, match the screen's resolution and refresh
+  rate, output resolution, 3D render scale, NVIDIA PhysX effects level, and bloom strength.
+- Achievements: an achievements list, wipe achievements, popup style, popup position, unlock sound, unlock vibration, and
+  a test popup.
+- Vibration: menu ratchet ticks, Hysteria rumble and death rumble.
+- Speed: hold B to fast-forward, and the fast-forward speed.
+- Startup: skip intros with a press, fast title screen, intro movie brightness and colour, and the inverted Cheshire Cat.
+
+**Starting the game**
+- Each intro logo can be skipped with one press (every logo still shows briefly).
+- The title screen's animation plays fast, so Press START works almost at once.
+- Brighter, more colourful intro logo movies.
+- The Cheshire Cat in the EA intro has inverted colours, and the background stays black.
+- No white flash while the game window opens: it stays black until the first picture.
+- Faster start-up: the game no longer looks for thousands of language files that don't exist.
+
+**Achievements**
+- Achievement popups in different styles: Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5, or Alice.
+- Real gamerscore values and PlayStation trophy grades in the popups and the achievements list.
+- Unlock sound and vibration (full or a light tap).
+
+**Rumble**
+- Ratchet "ticks" while moving through the pause menu.
+- A big rumble when Alice goes into Hysteria.
+- A heavy rumble when Alice dies.
+
+**Smoother play**
+- Shorter freezes on loading screens and fewer hitches in game (better video-memory settings for Proton/DXVK).
+- No one-second freeze after pressing Start in the menu (an old profiler tool left on in the game is switched off).
+- Loading movies keep playing smoothly while the game loads.
+- Achievement pictures are prepared in the background, so the menu doesn't stutter.
+- Resolution and frame cap follow your screen (the Deck screen or a TV).
+
+**Fast-forward**
+- Hold B for 2 seconds to speed up any scene, including long talks you can't skip. Let go to return to normal.
 
 ## Building
 

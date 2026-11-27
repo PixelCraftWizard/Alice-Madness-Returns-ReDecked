@@ -4,4 +4,4 @@ Name=Install Alice: Madness Returns ReDecked
 Comment=Installs the mod into the Steam version of Alice: Madness Returns
 Icon=applications-games
 Terminal=false
-Exec=sh -c 'cd "$(dirname "%k")" && konsole --hold -e ./install.sh'
+Exec=sh -c 'cd "$(dirname "%k")" && konsole --hold -e bash ./install.sh'
