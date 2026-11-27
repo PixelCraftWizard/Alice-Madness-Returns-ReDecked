@@ -30,6 +30,12 @@ namespace AliceMod
 	void InstallTitleMark();       // TitleMark.cpp: ReDecked wordmark drawn on the finished frame
 	void SetTitleMark(bool show);  // from the game thread: the title's Press Start screen is up
 	void SetTitlePlate(float cx, float cy, float width); // plate centre + width, fractions of the screen
+
+	// Live button prompts (LivePrompts.cpp): the Xbox / PS3 / Steam Deck icon set switches at once.
+	void LivePromptsLoad();             // from Apply(): reads ReDecked\prompts.pak
+	void LivePromptsDevice(void* dev);  // the game's IDirect3DDevice9 was created: texture upload hooks
+	void LivePromptsPresent();          // render thread, before Present: textures showing another set are rewritten
+	void LivePromptsTick(double now);   // game thread, every frame: the wanted set, HUD look-at hint, Controls movie
 	bool IntroColour(float& gain, float& saturation, float& black); // startup logos: colour boost; black = level crushed to black (0..1)
 
 	// Startup intro movies (EA, Spicy Horse, Unreal): a fresh press of Start/A (or Enter/Space/Esc) skips the one on

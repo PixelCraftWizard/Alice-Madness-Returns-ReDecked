@@ -172,6 +172,7 @@
     <ClCompile Include="..\src\AliceMod\AliceMod.cpp" />
     <ClCompile Include="..\src\AliceMod\StutterProbe.cpp" />
     <ClCompile Include="..\src\AliceMod\TitleMark.cpp" />
+    <ClCompile Include="..\src\AliceMod\LivePrompts.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="MadnessPatch.ini">

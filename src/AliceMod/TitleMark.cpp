@@ -173,6 +173,7 @@ namespace AliceMod
 
 		HRESULT __stdcall Present_Hook(IDirect3DDevice9* dev, const RECT* a, const RECT* b, HWND w, const RGNDATA* rg)
 		{
+			LivePromptsPresent();
 			if (!g_show.load()) g_shownAt = 0.0;
 			else if (dev->TestCooperativeLevel() == D3D_OK) DrawMark(dev);
 			return g_present.stdcall<HRESULT>(dev, a, b, w, rg);
@@ -182,6 +183,7 @@ namespace AliceMod
 			D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out)
 		{
 			const HRESULT hr = g_createDevice.stdcall<HRESULT>(d3d, ad, type, w, flags, pp, out);
+			if (SUCCEEDED(hr) && out && *out) LivePromptsDevice(*out);
 			if (SUCCEEDED(hr) && out && *out && !g_present)
 				g_present = safetyhook::create_inline((*(void***)*out)[17], (void*)&Present_Hook);
 			return hr;

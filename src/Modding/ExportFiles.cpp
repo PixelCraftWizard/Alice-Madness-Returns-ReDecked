@@ -897,9 +897,6 @@ namespace
 			const std::string modName = folder.filename().string();
 			int count = 0;
 
-			// Steam Deck button prompts: restyled copies of the Xbox prompt textures, used only with that icon set
-			if (_stricmp(modName.c_str(), "SteamDeckPrompts") == 0 && UsePS3ControllerIcons != 3) continue;
-
 			try
 			{
 				for (const auto& entry : std::filesystem::recursive_directory_iterator(

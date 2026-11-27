@@ -42,7 +42,9 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
 **Steam Deck look**
 - Steam Deck button prompts by default: L1/R1/L2/R2 instead of LB/RB/LT/RT, plus the Deck's View and Menu buttons.
 - A Steam Deck drawing on the Controls page instead of the Xbox 360 controller.
-- Prompt choice in the settings: Auto, Xbox 360, PlayStation 3 or Steam Deck (applies after a restart).
+- Prompt choice in the settings: Auto, Xbox 360, PlayStation 3 or Steam Deck, switched at once in game (the
+  Controls page drawing changes the next time that page opens).
+- The look-at hint says L2 with PlayStation and Steam Deck prompts (the PS3 version said L1).
 - The ReDecked nameplate on the title screen, under the game's logo.
 
 **Settings menu (L3 + R3, or F1 on a keyboard)**

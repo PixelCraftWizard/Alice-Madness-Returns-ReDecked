@@ -1175,8 +1175,8 @@ namespace AliceMod
 				  L"Cutscenes use the game's own view, so a wide field of view does not show past the edges of the "
 				  L"scenery. Gameplay keeps the field of view above." },
 				{ Kind::Choice, L"Button prompts", &g_cfg.prompts,
-				  L"Which controller's buttons the game shows. Steam Deck: dark A/B/X/Y and L1/R1/L2/R2, takes effect "
-				  L"the next time the game starts (the others change at once).",
+				  L"Which controller's buttons the game shows, changed at once. Steam Deck: dark A/B/X/Y, L1/R1/L2/R2, "
+				  L"View and Menu. The Controls page drawing changes the next time that page opens.",
 				  0, 3, 1, L"", { L"Auto", L"Xbox 360", L"PlayStation 3", L"Steam Deck" } },
 				{ Kind::Toggle, L"Match the display", &g_cfg.matchDisplay,
 				  L"At start the game takes the screen's own resolution and refresh rate as its frame cap: the Deck's "
@@ -1345,9 +1345,7 @@ namespace AliceMod
 			Log("[menu] %ls = %.2f", item.label, *item.value);
 			if (item.value == &g_cfg.prompts)
 			{
-				static const int atStart = UsePS3ControllerIcons;
-				UsePS3ControllerIcons = (int)g_cfg.prompts;
-				if ((atStart == 3) != (UsePS3ControllerIcons == 3)) Log("[menu] Steam Deck prompts change at the next start");
+				UsePS3ControllerIcons = (int)g_cfg.prompts; // LivePromptsTick switches the icons from the next frame
 			}
 			if (item.value == &g_cfg.physx) g_physxWanted = (int)g_cfg.physx; // applied by Tick on the game thread
 			ApplyToastLook();
@@ -1839,7 +1837,13 @@ namespace AliceMod
 
 	void Apply()
 	{
+		{
+			// Opt-in log: only when an AliceMod.log already sits next to the DLL (create an empty one to turn it on)
+			const std::string logPath = SystemHelper::GetModulePath() + "\\AliceMod.log";
+			if (GetFileAttributesA(logPath.c_str()) != INVALID_FILE_ATTRIBUTES) g_log = fopen(logPath.c_str(), "w");
+		}
 		LoadSettings();
+		LivePromptsLoad();
 		InstallTitleMark();
 		ConfigureDXVK();
 		DisableAmp();
@@ -2148,6 +2152,7 @@ namespace AliceMod
 	void Tick()
 	{
 		g_lastTickAt = Now();
+		LivePromptsTick(g_lastTickAt);
 		if (g_openTrace.load()) ReportOpens();
 
 		if (g_dispW > 0 && g_State.AlicePlayerController)
