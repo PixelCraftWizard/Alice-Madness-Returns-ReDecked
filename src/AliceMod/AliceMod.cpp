@@ -56,6 +56,7 @@ namespace AliceMod
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
+			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -81,6 +82,7 @@ namespace AliceMod
 			{ "MenuRatchetTicks", &g_cfg.menuTicks, 0, 2 },
 			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
 			{ "DeathRumbleLevel", &g_cfg.deathBoom, 0, 3 },
+			{ "FastTitleScreen", &g_cfg.titleFast, 0, 1 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -1187,6 +1189,9 @@ namespace AliceMod
 				{ Kind::Toggle, L"Skip intros with a press", &g_cfg.introSkip,
 				  L"Each press of Start or A skips the logo movie on screen once it has shown for a moment: one movie per "
 				  L"press, so spamming still shows every logo briefly. Takes effect the next time the game starts." },
+				{ Kind::Toggle, L"Fast title screen", &g_cfg.titleFast,
+				  L"The title screen's opening animation plays quickly, so Press Start works within a moment instead of "
+				  L"after about 5 seconds. Every frame of the animation still plays, just faster." },
 				{ Kind::Header, L"Diagnostics" },
 				{ Kind::Toggle, L"Log stutters", &g_cfg.probe,
 				  L"Writes what the game was doing during each hitch or frozen loading screen to AliceMod.log. "
@@ -1940,6 +1945,63 @@ namespace AliceMod
 		cam->CameraCache.POV.FOV = g_fovWritten;
 	}
 
+	// Title screen: the title menu movie (AliceGfxMovie_titlePlayerMenu) plays ~5 s of intro animation before its
+	// frame calls TitleOnStartShown, which sets bIsShowingPressStart; InputKey ignores Start until then. Instead of
+	// cutting into the timeline (the 05:00 build jumped to that frame, skipping the actions of the frames before it,
+	// and the menu glitched), the movie is advanced with extra 1/30 s steps through the game's own GFxMovie.Advance:
+	// every frame and its ActionScript runs in order, just sooner. Stops once Press Start is live, after 4 s, or on
+	// any doubt (no movie, movie closed, map change).
+	void TitleFastForward(AWorldInfo* wi, uint32_t gen)
+	{
+		static uint32_t s_gen = ~0u;
+		static UAliceGfxMovie_titlePlayerMenu* s_title = nullptr;
+		static bool s_done = true;
+		static double s_start = 0.0, s_last = 0.0, s_lookAt = 0.0;
+		static int s_steps = 0;
+		const double now = Now();
+		if (gen != s_gen)
+		{
+			s_gen = gen;
+			s_title = nullptr;
+			s_done = !(g_cfg.titleFast != 0 && wi && g_feIsEntry);
+			s_start = now; s_last = now; s_steps = 0;
+		}
+		if (s_done) return;
+		if (!s_title)
+		{
+			if (now - s_start > 10.0) { s_done = true; Log("[title] no title menu movie within 10 s: left alone"); return; }
+			if (now - s_lookAt < 0.05) return;
+			s_lookAt = now;
+			for (UAliceGfxMovie_titlePlayerMenu* m : UObject::FindAllOf<UAliceGfxMovie_titlePlayerMenu>())
+				if (m->pMovie.Dummy) { s_title = m; break; }
+			if (!s_title) return;
+			s_start = now; s_last = now;
+			if (s_title->bIsShowingPressStart) { s_done = true; Log("[title] Press Start already live"); return; }
+			Log("[title] title menu open: playing its intro fast");
+		}
+		if (!s_title->pMovie.Dummy) { s_done = true; Log("[title] title movie closed after %d extra frames", s_steps); return; }
+		if (s_title->bIsShowingPressStart)
+		{
+			s_done = true;
+			Log("[title] Press Start live %.2f s after the title opened (%d extra frames)", now - s_start, s_steps);
+			return;
+		}
+		if (now - s_start > 4.0) { s_done = true; Log("[title] gave up after 4 s (%d extra frames): normal speed", s_steps); return; }
+		// 7 extra movie seconds per real second (8x in all), in whole 30 fps frames, at most 4 per game frame
+		const double dt = std::min(now - s_last, 0.1);
+		s_last = now;
+		static double s_owed = 0.0;
+		s_owed += dt * 7.0;
+		for (int i = 0; i < 4 && s_owed >= 1.0 / 30.0; i++)
+		{
+			s_title->Advance(1.0f / 30.0f + 0.0005f);
+			s_owed -= 1.0 / 30.0;
+			s_steps++;
+			if (s_title->bIsShowingPressStart) break;
+		}
+		if (s_owed > 0.2) s_owed = 0.2;
+	}
+
 	void Tick()
 	{
 		Probe::GameFrame();
@@ -2029,6 +2091,7 @@ namespace AliceMod
 			}
 		}
 		const uint32_t gen = WorldGen(wi);
+		TitleFastForward(wi, gen);
 		if (wi != g_ffWorld || gen != g_ffGen)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");
