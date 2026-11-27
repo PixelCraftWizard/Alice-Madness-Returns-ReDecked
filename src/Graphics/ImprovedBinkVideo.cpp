@@ -1754,25 +1754,34 @@ static bool DrawFilteredVideo(IDirect3DDevice9* Device, void* RHI, UINT Primitiv
 	return true;
 }
 
-// ReDecked: the startup logo movies brighter and more vivid. Every Bink shader (the engine's and the ones above) turns
-// (Y, Cr, Cb, c3.x) into RGB with the rows c0..c2; during the intros those rows are replaced by A * rows, where
-// A = gain * (sat * I + (1 - sat) * 1 * luma^T) (Rec. 709 luma), and put back right after the draw.
-static bool PushIntroColour(IDirect3DDevice9* Device, float Saved[3][4])
+// ReDecked: the startup logo movies brighter and more vivid, and the EA intro's Cheshire Cat inverted. Bink's
+// Draw_Bink_textures uploads the game's yuvtorgb array (Addr::Gyuvtorgb, rows c0..c3) before every draw, so the rows
+// are rewritten in place: A * base, A = gain * (sat * I + (1 - sat) * 1 * luma^T) (Rec. 709 luma), and the exact
+// BT.601 base goes back once the intros are over. Updated before each draw (the next frame picks it up).
+static float BaseYuv[16];
+static float* LiveYuv = nullptr;
+static bool YuvChanged = false;
+
+static void UpdateIntroColour()
 {
+	if (!LiveYuv) return;
 	float Gain = 1.0f, Sat = 1.0f;
-	if (!Device || !AliceMod::IntroColour(Gain, Sat)) return false;
-	if (FAILED(Device->GetPixelShaderConstantF(0, Saved[0], 3))) return false;
+	if (!AliceMod::IntroColour(Gain, Sat))
+	{
+		if (YuvChanged) { std::memcpy(LiveYuv, BaseYuv, sizeof(BaseYuv)); YuvChanged = false; }
+		return;
+	}
 	static const float W[3] = { 0.2126f, 0.7152f, 0.0722f };
-	float Rows[3][4];
+	float Rows[12];
 	for (int i = 0; i < 3; i++)
 		for (int k = 0; k < 4; k++)
 		{
 			float v = 0.0f;
-			for (int j = 0; j < 3; j++) v += Gain * ((i == j ? Sat : 0.0f) + (1.0f - Sat) * W[j]) * Saved[j][k];
-			Rows[i][k] = v;
+			for (int j = 0; j < 3; j++) v += Gain * ((i == j ? Sat : 0.0f) + (1.0f - Sat) * W[j]) * BaseYuv[j * 4 + k];
+			Rows[i * 4 + k] = v;
 		}
-	Device->SetPixelShaderConstantF(0, Rows[0], 3);
-	return true;
+	std::memcpy(LiveYuv, Rows, sizeof(Rows));
+	YuvChanged = true;
 }
 
 static void __fastcall BinkDraw_Hook(void* RHI, int, UINT PrimitiveType, UINT NumPrimitives, const void* VertexData, UINT VertexDataStride)
@@ -1780,10 +1789,7 @@ static void __fastcall BinkDraw_Hook(void* RHI, int, UINT PrimitiveType, UINT Nu
 	// DrawPrimitiveUP at +0x1A0 in the vtable
 	DrawPrimitiveUP = (*reinterpret_cast<uintptr_t**>(RHI))[0x1A0 / 4];
 
-	IDirect3DDevice9* ColourDevice = *reinterpret_cast<IDirect3DDevice9**>(reinterpret_cast<uintptr_t>(RHI) + 0x8);
-	float SavedRows[3][4];
-	const bool bColour = RHI == D3D9DynamicRHI && PushIntroColour(ColourDevice, SavedRows);
-	struct Restore { IDirect3DDevice9* D; float (*R)[4]; bool On; ~Restore() { if (On) D->SetPixelShaderConstantF(0, R[0], 3); } } restore{ ColourDevice, SavedRows, bColour };
+	UpdateIntroColour();
 
 	if (RHI != D3D9DynamicRHI || *reinterpret_cast<BOOL*>(reinterpret_cast<uintptr_t>(RHI) + 0x20) || !DrawFilteredVideo(*reinterpret_cast<IDirect3DDevice9**>(reinterpret_cast<uintptr_t>(RHI) + 0x8), RHI, PrimitiveType, NumPrimitives, VertexData, VertexDataStride))
 	{
@@ -1828,6 +1834,14 @@ static void WriteBT601Matrix()
 	};
 
 	MemoryHelper::WriteMemoryRaw(GetAddress(Addr::Gyuvtorgb), Matrix, sizeof(Matrix));
+
+	// Kept writable for the intro colours (UpdateIntroColour)
+	std::memcpy(BaseYuv, Matrix, sizeof(Matrix));
+	DWORD Old = 0;
+	if (VirtualProtect(reinterpret_cast<void*>(GetAddress(Addr::Gyuvtorgb)), sizeof(Matrix), PAGE_READWRITE, &Old))
+	{
+		LiveYuv = reinterpret_cast<float*>(GetAddress(Addr::Gyuvtorgb));
+	}
 }
 
 void ApplyImprovedBinkVideo()

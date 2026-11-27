@@ -61,6 +61,7 @@ namespace AliceMod
 			double introBright = 115.0; // % brightness of the startup logo movies
 			double introSat = 150.0;    // % colour (saturation) of the startup logo movies
 			double cheshireInvert = 1.0; // the EA intro's Cheshire Cat with its colours inverted (black stays black)
+			double plateX = 50.0, plateY = 62.0, plateW = 42.0; // ReDecked title plate: centre x/y and width, % of the screen
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
@@ -87,6 +88,9 @@ namespace AliceMod
 			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
 			{ "DeathRumbleLevel", &g_cfg.deathBoom, 0, 3 },
 			{ "FastTitleScreen", &g_cfg.titleFast, 0, 1 },
+			{ "TitlePlateX", &g_cfg.plateX, 0, 100 },
+			{ "TitlePlateY", &g_cfg.plateY, 0, 100 },
+			{ "TitlePlateWidth", &g_cfg.plateW, 10, 100 },
 			{ "IntroBrightness", &g_cfg.introBright, 100, 150 },
 			{ "IntroColour", &g_cfg.introSat, 100, 175 },
 			{ "InvertCheshireCat", &g_cfg.cheshireInvert, 0, 1 },
@@ -2171,7 +2175,8 @@ namespace AliceMod
 		}
 		const uint32_t gen = WorldGen(wi);
 		TrackTitle(wi, gen);
-		SetTitleMark(TitleLive());
+		SetTitleMark(TitleLive() && g_titleMovie->bIsShowingPressStart); // Press Start screen only, not the menus
+		SetTitlePlate((float)g_cfg.plateX / 100.0f, (float)g_cfg.plateY / 100.0f, (float)g_cfg.plateW / 100.0f);
 		TitleFastForward(gen);
 		if (wi != g_ffWorld || gen != g_ffGen)
 		{

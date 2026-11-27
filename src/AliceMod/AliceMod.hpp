@@ -28,7 +28,8 @@ namespace AliceMod
 	void OnPostRender(UCanvas* canvas);
 	bool IsMenuOpen();
 	void InstallTitleMark();       // TitleMark.cpp: ReDecked wordmark drawn on the finished frame
-	void SetTitleMark(bool show);  // from the game thread: title screen / main menu up
+	void SetTitleMark(bool show);  // from the game thread: the title's Press Start screen is up
+	void SetTitlePlate(float cx, float cy, float width); // plate centre + width, fractions of the screen
 	bool IntroColour(float& gain, float& saturation); // startup logo movies: true + the colour boost while one plays
 
 	// Startup intro movies (EA, Spicy Horse, Unreal): a fresh press of Start/A (or Enter/Space/Esc) skips the one on

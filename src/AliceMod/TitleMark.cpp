@@ -21,6 +21,8 @@ namespace AliceMod
 	{
 		safetyhook::InlineHook g_d3dCreate, g_createDevice, g_present;
 		std::atomic<bool> g_show{ false };
+		std::atomic<float> g_cx{ 0.5f }, g_cy{ 0.62f }, g_width{ 0.42f }; // plate centre and width, fractions of the screen
+		double g_shownAt = 0.0;
 		IDirect3DTexture9* g_tex = nullptr;
 		bool g_texTried = false;
 		UINT g_texW = 0, g_texH = 0;
@@ -34,7 +36,7 @@ namespace AliceMod
 			(void)com;
 			IWICImagingFactory* f = nullptr;
 			if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return false;
-			const std::string narrow = SystemHelper::GetModulePath() + "\\ReDecked\\wordmark.png";
+			const std::string narrow = SystemHelper::GetModulePath() + "\\ReDecked\\plate.png";
 			wchar_t path[MAX_PATH];
 			if (!MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), -1, path, MAX_PATH)) { f->Release(); return false; }
 			IWICBitmapDecoder* dec = nullptr;
@@ -146,11 +148,15 @@ namespace AliceMod
 				dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 				dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 
-				const float W = (float)bd.Width, H = (float)bd.Height, s = std::min(W / 1280.0f, H / 800.0f);
-				const float h = 72.0f * s, w = h * g_texW / g_texH;
-				const float x = W - w - 14.0f * s, y = H - h - 6.0f * s, off = std::max(1.0f, 2.0f * s);
-				Quad(dev, x + off, y + off, w, h, D3DCOLOR_ARGB(153, 0, 0, 0)); // shadow
-				Quad(dev, x, y, w, h, D3DCOLOR_ARGB(255, 244, 232, 210));      // cream
+				// The plate: centred where the ini puts it, fading in over 0.4 s
+				const float W = (float)bd.Width, H = (float)bd.Height;
+				const float w = W * g_width.load(), h = w * g_texH / g_texW;
+				const float x = W * g_cx.load() - w * 0.5f, y = H * g_cy.load() - h * 0.5f;
+				LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+				const double now = (double)c.QuadPart / f.QuadPart;
+				if (g_shownAt == 0.0) g_shownAt = now;
+				const float a = (float)std::min(1.0, (now - g_shownAt) / 0.4);
+				Quad(dev, x, y, w, h, D3DCOLOR_ARGB((int)(255 * a), 255, 255, 255));
 				dev->EndScene();
 			}
 
@@ -167,7 +173,8 @@ namespace AliceMod
 
 		HRESULT __stdcall Present_Hook(IDirect3DDevice9* dev, const RECT* a, const RECT* b, HWND w, const RGNDATA* rg)
 		{
-			if (g_show.load() && dev->TestCooperativeLevel() == D3D_OK) DrawMark(dev);
+			if (!g_show.load()) g_shownAt = 0.0;
+			else if (dev->TestCooperativeLevel() == D3D_OK) DrawMark(dev);
 			return g_present.stdcall<HRESULT>(dev, a, b, w, rg);
 		}
 
@@ -195,4 +202,6 @@ namespace AliceMod
 	}
 
 	void SetTitleMark(bool show) { g_show = show; }
+
+	void SetTitlePlate(float cx, float cy, float width) { g_cx = cx; g_cy = cy; g_width = width; }
 }
