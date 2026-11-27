@@ -631,6 +631,20 @@ namespace CrashHandler
 			WriteFmt(file, "NTSTATUS:   0x%08X\r\n", (unsigned)er->ExceptionInformation[2]);
 		}
 
+		{
+			// Address space at the time of the crash (32-bit game: free total and the largest free block)
+			unsigned long long freeB = 0, largest = 0;
+			MEMORY_BASIC_INFORMATION mbi;
+			for (uintptr_t a = 0x10000; VirtualQuery((LPCVOID)a, &mbi, sizeof(mbi)) == sizeof(mbi);)
+			{
+				const uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+				if (mbi.State == MEM_FREE) { freeB += mbi.RegionSize; if (mbi.RegionSize > largest) largest = mbi.RegionSize; }
+				if (next <= a) break;
+				a = next;
+			}
+			WriteFmt(file, "AddrSpace:  %u MB free, largest block %u MB\r\n", (unsigned)(freeB >> 20), (unsigned)(largest >> 20));
+		}
+
 		WriteRegisters(file, ctx);
 		FlushFileBuffers(file);
 
