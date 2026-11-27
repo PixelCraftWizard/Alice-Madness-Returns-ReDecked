@@ -138,6 +138,22 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 			// Prevents DLL from receiving thread notifications
 			DisableThreadLibraryCalls(hModule);
 
+			// Started by AliceMod's "Restart game": wait until the copy that started us has gone (its window, audio,
+			// saves and the engine's single-instance mutex), at most 30 s
+			{
+				wchar_t pid[16];
+				const DWORD n = GetEnvironmentVariableW(L"ALICEMOD_RESTART_WAIT", pid, 16);
+				if (n > 0 && n < 16)
+				{
+					SetEnvironmentVariableW(L"ALICEMOD_RESTART_WAIT", nullptr);
+					if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(pid, nullptr, 10)))
+					{
+						WaitForSingleObject(old, 30000);
+						CloseHandle(old);
+					}
+				}
+			}
+
 			// Verify timestamp
 			uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
 			IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)(base);

@@ -148,6 +148,9 @@ namespace AliceMod
 			LogF("[amp] Scaleform AMP server %s", g_ampOpen ? "disabled" : "hook failed: left on");
 		}
 
+		std::string g_dxvkConfigAtStart; // DXVK_CONFIG as Steam/Proton passed it (a restarted copy gets this back)
+		bool g_dxvkConfigWasSet = false, g_dxvkConfigSeen = false;
+
 		void ConfigureDXVK()
 		{
 			if (g_cfg.dxvkTexMem < 0) { LogF("[dxvk] d3d9.textureMemory left at DXVK's default"); return; }
@@ -155,6 +158,12 @@ namespace AliceMod
 			snprintf(opt, sizeof(opt), "d3d9.textureMemory = %d", (int)g_cfg.dxvkTexMem);
 			char cur[1024] = "";
 			const DWORD n = GetEnvironmentVariableA("DXVK_CONFIG", cur, sizeof(cur));
+			if (!g_dxvkConfigSeen)
+			{
+				g_dxvkConfigSeen = true;
+				g_dxvkConfigWasSet = n > 0 && n < sizeof(cur);
+				g_dxvkConfigAtStart = g_dxvkConfigWasSet ? cur : "";
+			}
 			std::string v = (n > 0 && n < sizeof(cur)) ? std::string(cur) + "; " + opt : std::string(opt);
 			SetEnvironmentVariableA("DXVK_CONFIG", v.c_str());
 			LogF("[dxvk] DXVK_CONFIG=\"%s\"%s", v.c_str(), GetModuleHandleW(L"d3d9.dll") ? " (d3d9.dll already loaded, applies at device creation)" : "");
@@ -1109,6 +1118,37 @@ namespace AliceMod
 			}
 		}
 
+		// ---- Restart the game -------------------------------------------------------------------------------------
+		// A new copy of the exe is started with the same command line and environment (so Steam, achievements and the
+		// Steam Input layout carry on); our DllMain in it waits for this process to be gone (ALICEMOD_RESTART_WAIT),
+		// then this one ends. The Steam session stays up: pressure-vessel keeps running while any game process lives.
+		// Progress is the game's own: everything up to the last checkpoint save, like Quit.
+		double g_restartArmedAt = 0.0;
+
+		bool RestartGame()
+		{
+			SaveSettings();
+			wchar_t exe[MAX_PATH];
+			if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+			std::wstring dir = exe;
+			dir.resize(dir.find_last_of(L"\\/") + 1);
+			wchar_t pid[16];
+			swprintf(pid, 16, L"%lu", GetCurrentProcessId());
+			SetEnvironmentVariableW(L"ALICEMOD_RESTART_WAIT", pid);
+			if (g_dxvkConfigSeen) SetEnvironmentVariableA("DXVK_CONFIG", g_dxvkConfigWasSet ? g_dxvkConfigAtStart.c_str() : nullptr);
+			std::wstring cmd = GetCommandLineW();
+			STARTUPINFOW si{ sizeof(si) };
+			PROCESS_INFORMATION pi{};
+			const BOOL ok = CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi);
+			const DWORD err = GetLastError();
+			SetEnvironmentVariableW(L"ALICEMOD_RESTART_WAIT", nullptr);
+			if (!ok) { if (g_dxvkConfigSeen) ConfigureDXVK(); SetLastError(err); return false; }
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			TerminateProcess(GetCurrentProcess(), 0);
+			return true;
+		}
+
 		// ---- The PC Settings menu -----------------------------------------------------------------------------------
 
 		enum class Kind { Header, Slider, Choice, Toggle, Action };
@@ -1157,6 +1197,9 @@ namespace AliceMod
 				{ Kind::Slider, L"Bloom", &g_cfg.bloom,
 				  L"How strong the glow around bright lights is. 100% is the game's own look; 0 turns it off.",
 				  0, 100, 5, L"%.0f%%" },
+				{ Kind::Action, L"Restart game", nullptr,
+				  L"Closes the game and starts it again straight away, for settings that apply at the next start. "
+				  L"Press A twice to confirm. Progress since the last checkpoint is lost, like Quit." },
 				{ Kind::Header, L"Achievements" },
 				{ Kind::Action, L"Open achievements list", nullptr,
 				  L"Shows every achievement and your progress (also HOME, or L3 + D-pad up). Press B to close it." },
@@ -1267,7 +1310,15 @@ namespace AliceMod
 				break;
 			case Kind::Action:
 				if (dir <= 0) return;
-				if (wcscmp(item.label, L"Wipe achievements") == 0)
+				if (wcscmp(item.label, L"Restart game") == 0)
+				{
+					const double now = Now();
+					if (now - g_restartArmedAt > 4.0) { g_restartArmedAt = now; return; }
+					g_restartArmedAt = 0.0;
+					if (!RestartGame()) Log("[menu] restart failed: %lu", GetLastError());
+					return;
+				}
+				else if (wcscmp(item.label, L"Wipe achievements") == 0)
 				{
 					const double now = Now();
 					if (now - g_wipeArmedAt > 4.0) { g_wipeArmedAt = now; Log("[menu] wipe achievements: press again to confirm"); return; }
@@ -1515,6 +1566,7 @@ namespace AliceMod
 			case Kind::Toggle: return *item.value != 0 ? L"On" : L"Off";
 			case Kind::Action:
 				if (wcscmp(item.label, L"Open achievements list") == 0) return L"View achievements";
+				if (wcscmp(item.label, L"Restart game") == 0) return Now() - g_restartArmedAt < 4.0 ? L"Press A again" : L"Restart";
 				if (wcscmp(item.label, L"Wipe achievements") == 0)
 					return Now() - g_wipedAt < 3.0 ? L"Wiped" : Now() - g_wipeArmedAt < 4.0 ? L"Press A again" : L"Wipe";
 				return L"Play";
