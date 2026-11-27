@@ -54,7 +54,7 @@ namespace AliceMod
 			double introMinShow = 0.8; // s each startup logo stays on screen (from its first frame) before a press stops it
 			double nativeRes = 0.0;    // MatchDisplay output: 0 = up to 1080 lines (the screen's aspect), 1 = the screen's own
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
-			double hysteriaBoom = 1.0; // a big rumble when Hysteria starts
+			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 		} g_cfg;
 
 		struct Key { const char* name; double* value; double lo, hi; };
@@ -78,7 +78,7 @@ namespace AliceMod
 			{ "IntroMinShow", &g_cfg.introMinShow, 0.2, 3 },
 			{ "MatchDisplayNative", &g_cfg.nativeRes, 0, 1 },
 			{ "MenuRatchetTicks", &g_cfg.menuTicks, 0, 2 },
-			{ "HysteriaRumble", &g_cfg.hysteriaBoom, 0, 1 },
+			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -638,18 +638,26 @@ namespace AliceMod
 				std::thread([ms] { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); SendRumble(0, 0, 0); }).detach();
 		}
 
-		// Hysteria: a full-strength hit, then a heavy rumble that rolls off over about a second.
-		void HysteriaBoom()
+		// Hysteria: BOOM. Two full-strength hits back to back (the blast and its echo), then a heavy rumble that rolls
+		// off over about 1.5 s. Weak and Medium are the same shape at lower strength. Both motors run flat out at
+		// Strong: on the Deck the haptics are only as big as the strength and the length of the pulse.
+		void HysteriaBoom(int level)
 		{
+			const double k = level >= 3 ? 1.0 : level == 2 ? 0.7 : 0.42;
+			auto amp = [&](double v) { return uint16_t(std::clamp(v * k, 0.0, 1.0) * 0xFFFF); };
 			const double start = Now();
-			HoldRumble(start + 1.4);
-			SendRumble(0xFFFF, 0xFFFF, 220);
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
-			for (int step = 0; step < 20; ++step)
+			HoldRumble(start + 2.3);
+			SendRumble(amp(1.0), amp(1.0), 400);          // the blast
+			std::this_thread::sleep_for(std::chrono::milliseconds(380));
+			SendRumble(amp(0.25), amp(0.1), 60);          // a breath
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			SendRumble(amp(1.0), amp(1.0), 320);          // the echo
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			for (int step = 0; step < 30; ++step)         // the rumble rolling away
 			{
-				const double k = 1.0 - step / 20.0;
-				SendRumble(uint16_t(0xE000 * k * k + 0x800), uint16_t(0x9000 * k * k * k), 80);
-				std::this_thread::sleep_for(std::chrono::milliseconds(55));
+				const double t = 1.0 - step / 30.0;
+				SendRumble(amp(0.95 * t + 0.05), amp(0.8 * t * t), 80);
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			}
 			SendRumble(0, 0, 0);
 		}
@@ -1100,8 +1108,10 @@ namespace AliceMod
 				  L"In the pause menu (Start during play): a short click each time the hand moves to another item, like "
 				  L"the teeth of a ratchet. Bigger jumps give a heavier click.",
 				  0, 2, 1, L"", { L"Off", L"Soft", L"Firm" } },
-				{ Kind::Toggle, L"Hysteria rumble", &g_cfg.hysteriaBoom,
-				  L"A big boom of vibration the moment Hysteria starts, rolling off over about a second." },
+				{ Kind::Choice, L"Hysteria rumble", &g_cfg.hysteriaBoom,
+				  L"A big boom of vibration the moment Hysteria starts: two heavy hits, then a rumble rolling away. "
+				  L"If it still feels small, raise the Deck's own vibration strength in Steam settings.",
+				  0, 3, 1, L"", { L"Off", L"Weak", L"Medium", L"Strong" } },
 				{ Kind::Header, L"Speed" },
 				{ Kind::Toggle, L"Hold B to fast-forward", &g_cfg.ff,
 				  L"Hold B for 2 seconds to speed up any scene, including talks with no skip prompt; let go to return to "
@@ -1925,8 +1935,8 @@ namespace AliceMod
 			else if (on != s_hysteria)
 			{
 				s_hysteria = on;
-				Log("[haptics] Hysteria %s%s", on ? "starts" : "ends", on && g_cfg.hysteriaBoom != 0 ? ": boom" : "");
-				if (on && g_cfg.hysteriaBoom != 0) std::thread(HysteriaBoom).detach();
+				Log("[haptics] Hysteria %s%s (level %d)", on ? "starts" : "ends", on && g_cfg.hysteriaBoom != 0 ? ": boom" : "", (int)g_cfg.hysteriaBoom);
+				if (on && g_cfg.hysteriaBoom != 0) std::thread(HysteriaBoom, (int)g_cfg.hysteriaBoom).detach();
 			}
 		}
 		const uint32_t gen = WorldGen(wi);
