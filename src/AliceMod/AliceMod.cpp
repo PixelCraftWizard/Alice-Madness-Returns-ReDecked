@@ -59,7 +59,8 @@ namespace AliceMod
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
 			double introBright = 115.0; // % brightness of the startup logo movies
-			double introSat = 135.0;    // % colour (saturation) of the startup logo movies
+			double introSat = 150.0;    // % colour (saturation) of the startup logo movies
+			double cheshireInvert = 1.0; // the EA intro's Cheshire Cat with its colours inverted (black stays black)
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
@@ -88,6 +89,7 @@ namespace AliceMod
 			{ "FastTitleScreen", &g_cfg.titleFast, 0, 1 },
 			{ "IntroBrightness", &g_cfg.introBright, 100, 150 },
 			{ "IntroColour", &g_cfg.introSat, 100, 175 },
+			{ "InvertCheshireCat", &g_cfg.cheshireInvert, 0, 1 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -1203,6 +1205,9 @@ namespace AliceMod
 				  L"How bright the logo movies at startup are. 100% is the original.", 100, 150, 5, L"%.0f%%" },
 				{ Kind::Slider, L"Intro movie colour", &g_cfg.introSat,
 				  L"How vivid the colours of the logo movies at startup are. 100% is the original.", 100, 175, 5, L"%.0f%%" },
+				{ Kind::Toggle, L"Inverted Cheshire Cat", &g_cfg.cheshireInvert,
+				  L"The Cheshire Cat in the EA logo movie with its colours inverted: as the logo shatters, every colour "
+				  L"turns to its opposite while black stays black." },
 			};
 			return items;
 		}
@@ -1650,11 +1655,11 @@ namespace AliceMod
 			}
 
 			// What the selected setting does, below the list.
-			Ornament(d, x0 + 120 * s, x1 - 120 * s, listBottom + 14 * s, s, inkSoft);
+			Ornament(d, x0 + 120 * s, x1 - 120 * s, listBottom + 26 * s, s, inkSoft); // below the clip line, clear of a half-scrolled row
 			{
 				static AchievementOverlay::WrappedText wrap;
 				AchievementOverlay::WrapText(d, items[g_sel].help, right - left, smallPx / g_unitH, wrap);
-				float hy = listBottom + 28 * s;
+				float hy = listBottom + 40 * s;
 				for (const auto& line : wrap.lines)
 				{
 					Text(d, line.c_str(), left, hy, smallPx, cInk);
@@ -1778,6 +1783,7 @@ namespace AliceMod
 	void Apply()
 	{
 		LoadSettings();
+		InstallTitleMark();
 		ConfigureDXVK();
 		DisableAmp();
 		TraceOpens(); // the missing-localization cache always; the timing trace with LogStutters
@@ -1817,11 +1823,25 @@ namespace AliceMod
 
 	bool IsMenuOpen() { return g_open; }
 
+	std::atomic<bool> g_introIsEA{ false }; // Intro_EA.bik: its EA logo shatters into the Cheshire Cat at ~5 s
+
+	// Render thread, every Bink draw. The Cheshire Cat inversion runs the saturation through zero to its negative:
+	// every colour turns to its opposite hue at the same brightness, so black (and greys) stay as they are. It fades
+	// in over 5.0-5.8 s of Intro_EA from its first drawn frame, while the logo shatters.
 	bool IntroColour(float& gain, float& saturation)
 	{
 		if (!g_introsPlaying.load()) return false;
+		static int s_seq = -1;
+		static double s_first = 0.0;
+		const int seq = g_introSeq.load();
+		if (seq != s_seq) { s_seq = seq; s_first = Now(); }
 		gain = (float)(g_cfg.introBright / 100.0);
 		saturation = (float)(g_cfg.introSat / 100.0);
+		if (g_introIsEA.load() && g_cfg.cheshireInvert != 0)
+		{
+			const float k = std::clamp((float)(Now() - s_first - 5.0) / 0.8f, 0.0f, 1.0f);
+			saturation *= 1.0f - 2.0f * k;
+		}
 		return gain != 1.0f || saturation != 1.0f;
 	}
 
@@ -1836,6 +1856,7 @@ namespace AliceMod
 		g_introSkipUsed = autoSkipped; // MadnessPatch's auto skip already takes this one
 		g_introStart = Now();
 		g_introSeq++;
+		g_introIsEA = _wcsicmp(name, L"Intro_EA.bik") == 0;
 		g_introsPlaying = true;
 		Log("[intro] %ls starts%s", name, autoSkipped ? " (auto skipped by MadnessPatch)" : "");
 		if (g_cfg.introSkip != 0 && !g_introActive.exchange(true))
@@ -2061,27 +2082,6 @@ namespace AliceMod
 		AchievementOverlay::DrawTex(d, t, x, y, h * t.w / t.h, h, color);
 	}
 
-	// Title screen and main menu: a small cream "ReDecked" in the bottom right corner, over a soft shadow.
-	void DrawTitleWordmark(UCanvas* canvas)
-	{
-		if (!TitleLive() || !Wordmark().tex || !canvas->DefaultTexture) return;
-		AO_DrawCtx d;
-		d.canvas = canvas;
-		d.white = canvas->DefaultTexture;
-		d.whiteU = (float)canvas->DefaultTexture->SizeX;
-		d.whiteV = (float)canvas->DefaultTexture->SizeY;
-		float pOX = canvas->OrgX, pOY = canvas->OrgY, pCX = canvas->ClipX, pCY = canvas->ClipY;
-		canvas->OrgX = canvas->OrgY = 0.0f;
-		canvas->ClipX = (float)canvas->SizeX * 4.0f;
-		canvas->ClipY = (float)canvas->SizeY * 4.0f;
-		const float H = (float)canvas->SizeY, W = (float)canvas->SizeX, s = std::min(W / 1280.0f, H / 800.0f);
-		const float h = 72.0f * s, w = h * Wordmark().w / Wordmark().h;
-		const float x = W - w - 14.0f * s, y = H - h - 6.0f * s, off = std::max(1.0f, 2.0f * s);
-		DrawWordmark(d, x + off, y + off, h, FLinearColor{ 0.0f, 0.0f, 0.0f, 0.6f });
-		DrawWordmark(d, x, y, h, Srgb(244, 232, 210));
-		canvas->OrgX = pOX; canvas->OrgY = pOY; canvas->ClipX = pCX; canvas->ClipY = pCY;
-	}
-
 	void Tick()
 	{
 		g_lastTickAt = Now();
@@ -2171,6 +2171,7 @@ namespace AliceMod
 		}
 		const uint32_t gen = WorldGen(wi);
 		TrackTitle(wi, gen);
+		SetTitleMark(TitleLive());
 		TitleFastForward(gen);
 		if (wi != g_ffWorld || gen != g_ffGen)
 		{
@@ -2251,6 +2252,5 @@ namespace AliceMod
 		InstallWndProc();
 		if (g_open) DrawMenu(canvas);
 		else if (g_ffOn) DrawFFBadge(canvas);
-		else DrawTitleWordmark(canvas);
 	}
 }

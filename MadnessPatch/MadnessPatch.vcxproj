@@ -171,6 +171,7 @@
     <ClCompile Include="..\src\dllmain.cpp" />
     <ClCompile Include="..\src\AliceMod\AliceMod.cpp" />
     <ClCompile Include="..\src\AliceMod\StutterProbe.cpp" />
+    <ClCompile Include="..\src\AliceMod\TitleMark.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="MadnessPatch.ini">
