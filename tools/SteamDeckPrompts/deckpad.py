@@ -327,7 +327,7 @@ def shape_tag(cid, lines, dots, colour=(255, 255, 255), width=30):
     w.u(4, 1); w.u(4, 1)
     def move(x, y, fill1, line):
         n = nbits(x, y); w.u(1, 0); w.u(1, 0); w.u(1, 1); w.u(1, 1); w.u(1, 0); w.u(1, 1)  # line, fill1, moveto
-        w.u(5, n); w.sg(n, x); w.sg(n, y); w.u(1, line); w.u(1, fill1)
+        w.u(5, n); w.sg(n, x); w.sg(n, y); w.u(1, fill1); w.u(1, line)  # SWF order: FillStyle0, FillStyle1, LineStyle
     def edge(dx, dy):
         n = max(2, nbits(dx, dy)); w.u(1, 1); w.u(1, 1); w.u(4, n - 2)
         if dx and dy: w.u(1, 1); w.sg(n, dx); w.sg(n, dy)

@@ -39,7 +39,8 @@ namespace AliceMod
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
-			double dxvkTexMem = 1024.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100), -1 = leave DXVK's default
+			double dxvkTexMem = 0.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100); 0 = managed textures in GPU-visible
+			                        // buffers (no file-mapping staging copies, no 10 MB/submission upload throttle), -1 = leave DXVK's default
 			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
 			double prompts = 0.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
 		} g_cfg;
@@ -61,12 +62,14 @@ namespace AliceMod
 			{ "DisableScaleformAMP", &g_cfg.noAmp, 0, 1 },
 		};
 
-		// DXVK pages managed texture memory in and out of 32-bit games' address space (d3d9.textureMemory, 100 MB by
-		// default) with MapViewOfFile/UnmapViewOfFile on the render thread. While the engine streams in textures that
-		// churn freezes the render thread, and the Bink movies are drawn there: the EA logo froze 795 ms on it, and it
-		// shows in the first level load. The exe is large-address-aware (4 GB under WoW64), so the budget is raised
-		// to 1 GB before d3d9 creates its device: textures map once and stay mapped. (An explicit budget, not 0, whose
-		// meaning is not pinned down across DXVK versions.) DXVK reads DXVK_CONFIG when Direct3DCreate9 runs.
+		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
+		// can't read (MAP_MODE_UNMAPPABLE): every upload is copied again into a 4 MB staging buffer, throttled to 10 MB
+		// per submission with a GPU fence wait on 32-bit (D3D9DeviceEx::ThrottleAllocation), and views are mapped and
+		// unmapped on the render thread. That thread also draws the Bink movies: the 23:26 log had loading-movie
+		// freezes of 388-1937 ms with it in memcpy + Map/UnmapViewOfFile, and 360-480 ms in-game hitches with it idle
+		// inside DrawPrimitive (exe+81D057, device vtable 0x144) waiting on DXVK. 0 selects MAP_MODE_BACKED
+		// (DetermineMapMode: "textureMemory != 0 && Pool != DEFAULT" -> UNMAPPABLE): GPU-visible buffers, copied
+		// directly. Costs address space (the exe is large-address-aware: 4 GB), logged as [mem] lines.
 		// The retail exe ships Scaleform GFx's AMP profiler server switched on: AmpServer::OpenConnection (exe+A74B20)
 		// starts a socket thread manager (UDP broadcast + listen threads) with the first movie. When the game toggles
 		// AMP off during a load (AmpServer::ToggleAmpState -> CloseConnection), releasing that manager joins its
@@ -206,6 +209,7 @@ namespace AliceMod
 		std::atomic<double> g_padSeenAt{ 0.0 };
 		std::atomic<bool> g_ffOn{ false };
 		AWorldInfo* g_ffWorld = nullptr;
+		uint32_t g_ffGen = 0;
 		AGameInfo* g_ffGame = nullptr;
 		float g_ffBase = 1.0f, g_ffWritten = 0.0f;
 
@@ -225,6 +229,8 @@ namespace AliceMod
 		std::unordered_map<float*, ScaledF> g_bloomKeep;  // the player's settings and the post-process chains
 		std::unordered_map<float*, ScaledF> g_bloomWorld; // this map's settings, volumes and camera
 		AWorldInfo* g_bloomWorldInfo = nullptr;
+		uint32_t g_bloomGen = 0;
+		uint32_t WorldGen(AWorldInfo* wi);
 
 		float BloomFactor() { return (float)(std::clamp(g_cfg.bloom, 0.0, 100.0) / 100.0); }
 
@@ -251,10 +257,12 @@ namespace AliceMod
 		void BloomTick(AAlicePlayerController* pc, AWorldInfo* wi)
 		{
 			const float k = BloomFactor();
-			if (wi != g_bloomWorldInfo)
+			const uint32_t gen = WorldGen(wi);
+			if (wi != g_bloomWorldInfo || gen != g_bloomGen)
 			{
 				g_bloomWorld.clear(); // the old map's objects are gone
 				g_bloomWorldInfo = wi;
+				g_bloomGen = gen;
 			}
 			if (g_State.AliceEngine) ScaleChain(g_State.AliceEngine->DefaultPostProcess, k);
 			if (wi)
@@ -273,24 +281,53 @@ namespace AliceMod
 			}
 		}
 
-		// The front end: the AliceEntry map (title screen and main menus) or a controller in its main menu.
-		AWorldInfo* g_feWorld = nullptr;
+		// ---- Which map is loaded -------------------------------------------------------------------------------------
+		// A WorldInfo pointer alone can't tell maps apart: after a map change the new WorldInfo is often allocated at
+		// the old one's address (the 23:26 log: one "[alice] map AliceEntry" line for a whole session that went into
+		// Chapter 1, so the front-end check stayed on and blocked the FOV and fast-forward). A map counts as new when
+		// the pointer, its package (pointer or name), its GameInfo changes, or its clock runs backwards.
+		struct WorldId { AWorldInfo* wi; UObject* pkg; uint64_t pkgName; AGameInfo* game; float time; };
+		WorldId g_world{};
+		uint32_t g_worldGen = 0;
 		bool g_feIsEntry = false;
 		bool g_inCutscene = false;
-		bool InFrontEnd(AWorldInfo* wi, APlayerController* pc)
+
+		uint32_t WorldGen(AWorldInfo* wi)
 		{
-			if (pc && ((AAlicePlayerController*)pc)->bInMainMenu) return true;
-			if (!wi) return false;
-			if (wi != g_feWorld)
+			if (!wi) return g_worldGen;
+			UObject* o = (UObject*)wi;
+			for (int guard = 0; o->Outer && guard < 16; guard++) o = o->Outer;
+			uint64_t name = 0;
+			memcpy(&name, &o->Name, sizeof(name));
+			const float t = wi->TimeSeconds;
+			if (wi != g_world.wi || o != g_world.pkg || name != g_world.pkgName || wi->Game != g_world.game ||
+				t + 0.5f < g_world.time)
 			{
-				g_feWorld = wi;
-				UObject* o = (UObject*)wi;
-				while (o->Outer) o = o->Outer;
+				g_worldGen++;
 				const std::string map = o->GetName();
 				g_feIsEntry = map.rfind("AliceEntry", 0) == 0;
-				LogF("[alice] map %s%s", map.c_str(), g_feIsEntry ? " (front end: the game's own FOV)" : "");
+				LogF("[alice] map %s%s", map.c_str(), g_feIsEntry ? " (front end: the game's own FOV, no fast-forward)" : "");
 			}
-			return g_feIsEntry;
+			g_world = { wi, o, name, wi->Game, t };
+			return g_worldGen;
+		}
+
+		// The front end is the AliceEntry map (title screen and main menus) while no Alice is being played there: no
+		// pawn, or the controller is in its main menu. A chapter map is never the front end, whatever bInMainMenu says.
+		bool InFrontEnd(AWorldInfo* wi, APlayerController* pc)
+		{
+			if (!wi) return false;
+			WorldGen(wi);
+			if (!g_feIsEntry) return false;
+			const bool fe = !pc || !pc->Pawn || ((AAlicePlayerController*)pc)->bInMainMenu;
+			static int s_logged = -1;
+			if ((int)fe != s_logged)
+			{
+				s_logged = (int)fe;
+				LogF("[alice] AliceEntry %s (pawn %d, bInMainMenu %d)", fe ? "front end" : "with a pawn in play: not the front end",
+					pc && pc->Pawn ? 1 : 0, pc ? (int)((AAlicePlayerController*)pc)->bInMainMenu : -1);
+			}
+			return fe;
 		}
 
 		// ---- Rumble -------------------------------------------------------------------------------------------------
@@ -518,7 +555,7 @@ namespace AliceMod
 
 		// ---- Intro movies: one press skips one movie --------------------------------------------------------------
 
-		constexpr double kIntroMinShow = 0.20;   // s a movie stays on screen before a press counts
+		constexpr double kIntroMinShow = 0.05;   // s a movie stays on screen before a press counts
 		constexpr WORD kSkipButtons = XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_A;
 
 		std::atomic<bool> g_introActive{ false }, g_introSkipWanted{ false }, g_introSkipUsed{ false };
@@ -527,6 +564,44 @@ namespace AliceMod
 		std::atomic<WORD> g_gameHeld{ 0 };       // the pad as the game last read it (FilterPad)
 		std::atomic<double> g_gameHeldAt{ 0.0 };
 		wchar_t g_introName[64] = L"";
+		std::atomic<double> g_lastTickAt{ 0.0 };   // the engine loop's last tick (it reads the pad there)
+		std::atomic<void*> g_movie{ nullptr };    // FFullScreenMovieBink, from MadnessPatch's PlayMovie hook
+
+		// The game's own skip (Current build exe+174E90, a FFullScreenMovieBink method with no arguments) is only
+		// called from the input handling in the engine tick (exe+1785C8). Before the first tick (the engine still
+		// starting up behind the EA logo, ~1-2 s) a press reached nothing. For a startup movie that isn't the last one
+		// its skip path only writes flags the movie thread polls ([+0x90] = 1, next movie), so it is called from
+		// the watcher thread then. Its own gates stay: SkippableMovies ([+0x5C]) or SkipEALogoTime / 4.5 s.
+		using MovieSkipFn = void(__thiscall*)(void*);
+		MovieSkipFn NativeMovieSkip()
+		{
+			static const unsigned char kSkip[] = { 0x83, 0x79, 0x5C, 0x00, 0xDB, 0x41, 0x44, 0x56, 0xDC, 0x49, 0x4C };
+			static MovieSkipFn fn = [] {
+				if (Addresses::g_build != GameBuild::Current) return (MovieSkipFn)nullptr;
+				const uintptr_t at = Addresses::g_moduleBase + (0x574E90 - 0x400000);
+				return memcmp((const void*)at, kSkip, sizeof(kSkip)) == 0 ? (MovieSkipFn)at : (MovieSkipFn)nullptr;
+			}();
+			return fn;
+		}
+
+		// true when the press was handed to the game's skip here
+		bool SkipBeforeEngineTick()
+		{
+			if (Now() - g_lastTickAt.load() < 0.25) return false; // the engine is ticking: its own input handles it
+			uint8_t* m = (uint8_t*)g_movie.load();
+			MovieSkipFn fn = NativeMovieSkip();
+			if (!m || !fn) { Log("[intro] early press: no movie object or skip function (build not Current?)"); return false; }
+			const int index = *(int*)(m + 0x8C), count = *(int*)(m + 0x84), next = *(int*)(m + 0x90);
+			if (index < 0 || index >= count - 1 || next != 0)
+			{
+				Log("[intro] early press on movie %d of %d (next flag %d): left to the engine", index, count, next);
+				return false;
+			}
+			fn(m);
+			Log("[intro] early press: game skip called before the engine loop (movie %d of %d, next flag now %d)",
+				index, count, *(int*)(m + 0x90));
+			return true;
+		}
 
 		bool OurWindowFocused()
 		{
@@ -564,10 +639,12 @@ namespace AliceMod
 				prev = held;
 				if (pressed && !g_introSkipUsed.load() && Now() - g_introStart.load() >= kIntroMinShow)
 				{
-					g_introSkipUsed = true;
-					g_introSkipWanted = true;
-					Log("[intro] skip %ls (%s, after %.2f s)", g_introName, (pressed & 0x8000) ? "keyboard" : "pad",
-						Now() - g_introStart.load());
+					// Only the early window is handled here; once the engine ticks, its own SkippableMovies input
+					// skips (a deferred skip flag would also skip the NEXT movie at its start).
+					const bool early = SkipBeforeEngineTick();
+					if (early) g_introSkipUsed = true;
+					Log("[intro] press on %ls (%s, after %.2f s)%s", g_introName, (pressed & 0x8000) ? "keyboard" : "pad",
+						Now() - g_introStart.load(), early ? ": skipped early" : "");
 				}
 				Sleep(10);
 			}
@@ -1205,8 +1282,9 @@ namespace AliceMod
 
 	bool IsMenuOpen() { return g_open; }
 
-	void OnIntroMovie(const wchar_t* name, bool autoSkipped)
+	void OnIntroMovie(const wchar_t* name, bool autoSkipped, void* movie)
 	{
+		if (movie) g_movie = movie;
 		if (g_introActive && g_skipChecks.load())
 			Log("[intro] %ls: skip check ran %d times", g_introName, g_skipChecks.load());
 		g_skipChecks = 0;
@@ -1328,15 +1406,40 @@ namespace AliceMod
 	void Tick()
 	{
 		Probe::GameFrame();
+		g_lastTickAt = Now();
+
+		// Address space (32-bit game): DXVKTextureMemory 0 keeps all managed texture copies mapped
+		{
+			static double s_memAt = 0.0;
+			static unsigned s_memPeak = 0;
+			const double t = Now();
+			if (t - s_memAt >= 30.0)
+			{
+				s_memAt = t;
+				MEMORYSTATUSEX ms{ sizeof(ms) };
+				if (GlobalMemoryStatusEx(&ms))
+				{
+					const unsigned used = (unsigned)((ms.ullTotalVirtual - ms.ullAvailVirtual) >> 20);
+					const unsigned total = (unsigned)(ms.ullTotalVirtual >> 20);
+					if (used > s_memPeak + 64 || used + 512 > total)
+					{
+						s_memPeak = std::max(s_memPeak, used);
+						LogF("[mem] address space %u of %u MB in use%s", used, total, used + 512 > total ? " (LOW: set DXVKTextureMemory = 1024)" : "");
+					}
+				}
+			}
+		}
 
 		AAlicePlayerController* pc = g_State.AlicePlayerController;
 		AWorldInfo* wi = pc ? pc->WorldInfo : nullptr;
 		BloomTick(pc, wi);
-		if (wi != g_ffWorld)
+		const uint32_t gen = WorldGen(wi);
+		if (wi != g_ffWorld || gen != g_ffGen)
 		{
 			if (g_ffOn) Log("[ff] new map: fast-forward off");
 			g_ffOn = false; // the old world is gone; the new one starts at its own speed
 			g_ffWorld = wi;
+			g_ffGen = gen;
 		}
 		if (!wi) return;
 
@@ -1357,8 +1460,9 @@ namespace AliceMod
 		if (held && !want && s_blockLogged != down)
 		{
 			s_blockLogged = down;
-			Log("[ff] B held but blocked: setting %d, pad seen %.2f s ago, menu %d, front end %d",
-				(int)g_cfg.ff, now - g_padSeenAt.load(), (int)g_open, (int)InFrontEnd(wi, pc));
+			Log("[ff] B held but blocked: setting %d, pad seen %.2f s ago, menu %d, front end %d (bInMainMenu %d, pawn %d)",
+				(int)g_cfg.ff, now - g_padSeenAt.load(), (int)g_open, (int)InFrontEnd(wi, pc),
+				pc ? (int)pc->bInMainMenu : -1, pc && pc->Pawn ? 1 : 0);
 		}
 		if (g_ffOn || want)
 		{

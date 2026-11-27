@@ -31,7 +31,7 @@ static unsigned int __fastcall FFullScreenMovieBink_PlayMovie_Hook(int* thisp, i
 
 		if (_wcsicmp(MovieFilename, L"LoadingMovie.bik\x00") != 0)
 		{
-			AliceMod::OnIntroMovie(MovieFilename, shouldSkipMovie);
+			AliceMod::OnIntroMovie(MovieFilename, shouldSkipMovie, thisp);
 		}
 	}
 
