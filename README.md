@@ -25,6 +25,16 @@ In the game, press **L3 + R3** (click both sticks) to open the ReDecked settings
 **To remove it:** in Desktop Mode, open the ReDecked folder again and double-click **Uninstall ReDecked**.
 Your game goes back to how it was.
 
+## Docked or handheld, it just works
+
+Dock your Steam Deck and play on the TV, and ReDecked adapts the game like a console would. Every time the game
+starts it picks up the screen you're playing on and matches that screen's resolution and refresh rate:
+sharp and smooth on the Deck's own display, and filling the TV properly when docked. You never have to open a
+graphics menu or change settings when you switch between the two.
+
+This isn't something the original game or MadnessPatch does. It's a quality-of-life addition made for ReDecked.
+You can turn it off in the settings (**Display → Match the display**) if you'd rather set things yourself.
+
 ## Everything ReDecked adds
 
 These come on top of everything [MadnessPatch](README-MadnessPatch.md) already does.
@@ -69,7 +79,7 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
 - No one-second freeze after pressing Start in the menu (an old profiler tool left on in the game is switched off).
 - Loading movies keep playing smoothly while the game loads.
 - Achievement pictures are prepared in the background, so the menu doesn't stutter.
-- Resolution and frame cap follow your screen (the Deck screen or a TV).
+- Resolution and frame cap follow your screen, the Deck's or a TV's (see "Docked or handheld" above).
 
 **Fast-forward**
 - Hold B for 2 seconds to speed up any scene, including long talks you can't skip. Let go to return to normal.
