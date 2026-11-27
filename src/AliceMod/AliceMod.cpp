@@ -61,7 +61,7 @@ namespace AliceMod
 			double introBright = 125.0; // % brightness of the startup logo movies
 			double introSat = 160.0;    // % colour (saturation) of the startup logo movies
 			double cheshireInvert = 1.0; // the EA intro's Cheshire Cat with its colours inverted (black stays black)
-			double plateX = 50.0, plateY = 67.5, plateW = 24.6; // ReDecked title plate: centre x/y and width, % of the screen
+			double plateX = 50.0, plateY = 68.9, plateW = 21.5; // ReDecked title plate: centre x/y and width, % of the screen
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
