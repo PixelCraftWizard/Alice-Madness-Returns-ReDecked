@@ -1763,6 +1763,7 @@ namespace AliceMod
 	{
 		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
 		LoadSettings();
+		Probe::WatchLaunchFrames();
 		ConfigureDXVK();
 		DisableAmp();
 		TraceOpens(); // the missing-localization cache always; the timing trace with LogStutters

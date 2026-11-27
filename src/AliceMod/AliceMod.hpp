@@ -48,5 +48,6 @@ namespace AliceMod
 		void RenderFrame(); // after Present
 		void MovieFrame();  // a Bink frame drawn
 		bool Presented();   // the first Present has happened
+		void WatchLaunchFrames(); // [frames] lines: brightness of the first presented frames
 	}
 }
