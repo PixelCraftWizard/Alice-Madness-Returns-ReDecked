@@ -20,8 +20,8 @@ You only do this once. It takes about 5 minutes.
 
 In the game, press **L3 + R3** (click both sticks) to open the ReDecked settings.
 
-**To remove it:** open the ReDecked folder again in Desktop Mode, right-click **uninstall.sh** and choose
-**Run In Konsole**. Your game goes back to how it was.
+**To remove it:** in Desktop Mode, open the ReDecked folder again and double-click **Uninstall ReDecked**.
+Your game goes back to how it was.
 
 ## Everything ReDecked adds
 

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall Alice: Madness Returns ReDecked
+Comment=Removes the mod and puts the game back how it was
+Icon=edit-delete
+Terminal=false
+Exec=sh -c 'cd "$(dirname "%k")" && konsole --hold -e bash ./uninstall.sh'
