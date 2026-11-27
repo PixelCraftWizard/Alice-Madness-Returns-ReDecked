@@ -2019,11 +2019,9 @@ namespace AchievementOverlay
     // ---- AliceMod: console-style unlock popups -----------------------------------------------------------------
     // Look-alikes drawn from plain shapes (no logos or console artwork); every style keeps the chime and vibration,
     // which come from PushToast's callback, not from the drawing.
-    // Style: 0 Alice (MadnessPatch's card), 1 Xbox 360, 2 Xbox One / Series X, 3 PS3, 4 PS4, 5 PS5, 6 Steam (Steam's own
-    // toast, shown by the Steam client; nothing is drawn here while g_steamToasts says Steam is showing them).
+    // Style: 0 Alice (MadnessPatch's card), 1 Xbox 360, 2 Xbox One / Series X, 3 PS3, 4 PS4, 5 PS5, 6 Steam (Big Picture).
     // Corner: 0 the style's usual place, 1 top left, 2 top centre, 3 top right, 4 bottom left, 5 bottom centre, 6 bottom right.
     inline int g_toastStyle = 6;
-    inline std::atomic<bool> g_steamToasts{ true }; // style 6: false after Steam could not show one (draw ours instead)
     inline int g_toastCorner = 0;
 
     inline int ToastDefaultCorner(int style)
@@ -2033,6 +2031,7 @@ namespace AchievementOverlay
             case 1: case 2: return 5; // Xbox: bottom centre
             case 3: case 5: return 3; // PS3, PS5: top right
             case 4: return 1;         // PS4: top left
+            case 6: return 6;         // Steam: bottom right
             default: return 5;        // the Alice card: bottom centre
         }
     }
@@ -2240,6 +2239,7 @@ namespace AchievementOverlay
             }
             case 3: w = floorf(330 * s); h = floorf(62 * s); break; // PS3
             case 4: w = floorf(400 * s); h = floorf(74 * s); break; // PS4
+            case 6: w = floorf(480 * s); h = floorf(96 * s); break; // Steam
             default: w = floorf(400 * s); h = floorf(80 * s); break; // PS5
         }
     }
@@ -2346,6 +2346,21 @@ namespace AchievementOverlay
                 DrawTextLine(d, L"You've earned a trophy.", tx, y + 42 * s, PxScale(d, 15), Faded(FColor(176, 180, 190), alpha));
                 break;
             }
+            case 6: // Steam (only if its painted art failed): the dark card, the art, the name and description
+            {
+                DrawSoftBox(d, x + 3 * s, y + 6 * s, w - 6 * s, h - 6 * s, 14 * s, WithAlpha(kBlack, 0.5f * alpha));
+                FillRect(d, x, y, w, h, Srgb(14, 20, 27, alpha));
+                const float is = floorf(64 * s);
+                ToastIcon(d, id, x, y + (h - is) * 0.5f, is, alpha);
+                const float tx = x + is + 19 * s;
+                float ns = PxScale(d, 18);
+                const std::wstring line = FitLine(d, name, x + w - 16 * s - tx, ns);
+                DrawTextLine(d, line.c_str(), tx, y + 20 * s, ns, Faded(FColor(255, 255, 255), alpha));
+                float ds = PxScale(d, 19);
+                const std::wstring dl = FitLine(d, desc, x + w - 16 * s - tx, ds);
+                DrawTextLine(d, dl.c_str(), tx, y + 48 * s, ds, Faded(FColor(184, 188, 191), alpha));
+                break;
+            }
             default: // PS5: a rounded slate card, rounded trophy art, the name, then the grade cup and grade
             {
                 DrawSoftBox(d, x + 3 * s, y + 6 * s, w - 6 * s, h - 6 * s, 14 * s, WithAlpha(kBlack, 0.5f * alpha));
@@ -2428,12 +2443,7 @@ namespace AchievementOverlay
         if (g_toastDescWrap.size() < g_toasts.size()) g_toastDescWrap.resize(g_toasts.size());
 
         // AliceMod: style and screen position
-        int style = (g_toastStyle >= 0 && g_toastStyle <= 6) ? g_toastStyle : 0;
-        if (style == 6)
-        {
-            if (g_steamToasts.load()) return; // Steam shows it
-            style = 0;                        // Steam could not: the Alice card instead
-        }
+        const int style = (g_toastStyle >= 0 && g_toastStyle <= 6) ? g_toastStyle : 0;
         int corner = g_toastCorner;
         if (corner < 1 || corner > 6) corner = ToastDefaultCorner(style);
         const bool fromTop = corner <= 3;

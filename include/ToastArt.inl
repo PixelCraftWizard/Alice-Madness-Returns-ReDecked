@@ -520,6 +520,89 @@
             p.ok = p.bg.t.tex != nullptr;
         }
 
+        // Steam (Big Picture / Game Mode) achievement toast, after the Steam client's own template (steamui sp.css,
+        // ShortTemplate + TwoLine): a square-cornered #0e141b card with a soft black shadow, the 40 px achievement
+        // image flush left, a 13 px trophy glyph + the name (Motiva Sans 500, 11 px), the description in #b8bcbf
+        // (12 px, up to two lines). Drawn 1.6x Steam's size so it matches the other popups.
+        inline std::wstring Ellipsize(const std::wstring& t, float maxW, int px)
+        {
+            if (Measure(t, px, false).w <= maxW) return t;
+            std::wstring cut = t;
+            while (!cut.empty() && Measure(cut + L"…", px, false).w > maxW) cut.pop_back();
+            while (!cut.empty() && cut.back() == L' ') cut.pop_back();
+            return cut + L"…";
+        }
+
+        inline std::vector<std::wstring> WrapTwo(const std::wstring& t, float maxW, int px)
+        {
+            std::vector<std::wstring> words;
+            std::wstring w;
+            for (wchar_t ch : t) { if (ch == L' ') { if (!w.empty()) words.push_back(w); w.clear(); } else w += ch; }
+            if (!w.empty()) words.push_back(w);
+            std::vector<std::wstring> lines;
+            std::wstring line;
+            size_t i = 0;
+            for (; i < words.size(); i++)
+            {
+                const std::wstring cand = line.empty() ? words[i] : line + L" " + words[i];
+                if (line.empty() || Measure(cand, px, false).w <= maxW) line = cand;
+                else break;
+            }
+            if (!line.empty()) lines.push_back(Ellipsize(line, maxW, px));
+            std::wstring rest;
+            for (; i < words.size(); i++) rest += (rest.empty() ? L"" : L" ") + words[i];
+            if (!rest.empty()) lines.push_back(Ellipsize(rest, maxW, px));
+            return lines;
+        }
+
+        inline void Trophy(Img& im, float x, float y, float sz, const Col& c)
+        {
+            const float k = sz / 13.0f, lw = std::max(0.8f, 1.1f * k);
+            auto at = [&](float px, float py) { return std::make_pair((px - x) / k, (py - y) / k); };
+            // cup bowl (filled), two handle rings, stem, base
+            Fill(im, x, y, x + sz, y + sz, [&](float px, float py) { auto [u, v] = at(px, py);
+                return std::min(SdRound(u, v, 3.5f, 0.5f, 6.0f, 6.5f, 2.6f), SdRound(u, v, 3.5f, 0.5f, 6.0f, 3.0f, 0.3f)) * k; }, c);
+            Fill(im, x, y, x + sz, y + sz, [&](float px, float py) { auto [u, v] = at(px, py);
+                return std::min(fabsf(SdCircle(u, v, 3.4f, 3.2f, 2.0f)), fabsf(SdCircle(u, v, 9.6f, 3.2f, 2.0f))) * k - lw * 0.5f; }, c);
+            Fill(im, x, y, x + sz, y + sz, [&](float px, float py) { auto [u, v] = at(px, py);
+                return std::min(SdRound(u, v, 5.8f, 6.5f, 1.4f, 3.2f, 0.2f), SdRound(u, v, 3.6f, 9.6f, 5.8f, 2.2f, 0.6f)) * k; }, c);
+        }
+
+        inline void BuildSteam(Popup& p)
+        {
+            const float s = p.s, u = 1.6f * s;
+            p.m = (int)lroundf(16 * s);
+            const float m = (float)p.m;
+            const float logo = floorf(40 * u), cx = logo + 12 * u, glyph = 13 * u;
+            p.w = (int)lroundf(300 * u);
+            const float W = (float)p.w, textW = W - cx - 10 * u;
+            const int tp = std::max(8, (int)lroundf(11.5f * u)), bp = std::max(8, (int)lroundf(12 * u));
+            const std::wstring desc = DescOf((size_t)std::max(p.id, 0));
+            const std::vector<std::wstring> lines = WrapTwo(desc, textW, bp);
+            const float headH = 14 * u, lineH = 16 * u;
+            p.h = (int)lroundf(lines.size() >= 2 ? 60 * u : 44 * u);
+            const float H = (float)p.h;
+            Img im(p.w + 2 * p.m, p.h + 2 * p.m);
+            Shadow(im, m, m, m + W, m + H, 14 * s, [&](float px, float py) { return SdRound(px, py, m, m, W, H, 0.5f); }, C(0, 0, 0, 0.5f));
+            Fill(im, m, m, m + W, m + H, [&](float px, float py) { return SdRound(px, py, m, m, W, H, 0.5f); }, C(14, 20, 27));
+            Icon(im, p.id, m, floorf(m + (H - logo) * 0.5f), (int)logo, 0.0f);
+            const float block = headH + lines.size() * lineH;
+            const float top = floorf(m + (H - block) * 0.5f);
+            const float tx = m + cx;
+            Trophy(im, tx, top + (headH - glyph) * 0.5f, glyph, C(255, 255, 255));
+            int np = tp;
+            const std::wstring name = Ellipsize(p.name, textW - glyph - 8 * u, np);
+            const Metrics nm = Measure(name, np, false);
+            Text(im, name, tx + glyph + 8 * u, top + (headH - nm.h) * 0.5f, np, false, C(255, 255, 255));
+            for (size_t i = 0; i < lines.size(); i++)
+            {
+                const Metrics lm = Measure(lines[i], bp, false);
+                Text(im, lines[i], tx, top + headH + i * lineH + (lineH - lm.h) * 0.5f, bp, false, C(184, 188, 191));
+            }
+            p.bg = Upload(im);
+            p.ok = p.bg.t.tex != nullptr;
+        }
+
         inline const Popup* Get(float s, int style, int id, const std::wstring& name)
         {
             for (Popup& p : g_popups)
@@ -532,7 +615,8 @@
             Popup p;
             p.style = style; p.id = id; p.s = s; p.name = name;
             const ULONGLONG t0 = GetTickCount64();
-            if (style == 1 || style == 2) BuildXbox(p, style == 2);
+            if (style == 6) BuildSteam(p);
+            else if (style == 1 || style == 2) BuildXbox(p, style == 2);
             else BuildPlayStation(p);
             AliceMod::LogF("[popup] style %d art for #%d painted in %llu ms%s", style, id, GetTickCount64() - t0, p.ok ? "" : " (texture upload failed, shapes used)");
             g_popups.push_back(std::move(p));
