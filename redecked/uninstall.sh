@@ -38,4 +38,5 @@ if [ ! -e "$WIN32/dinput8.dll" ]; then
     REG="$LIB/steamapps/compatdata/$APPID/pfx/user.reg"
     [ -f "$REG" ] && sed -i '/^"dinput8"="native,builtin"$/d' "$REG" && say "Removed the dinput8 override from the Proton prefix"
 fi
+[ -f "$GAME/installscript.vdf.redecked-off" ] && mv "$GAME/installscript.vdf.redecked-off" "$GAME/installscript.vdf" && say "Restored Steam's install script"
 say "ReDecked is uninstalled."

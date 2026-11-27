@@ -62,6 +62,8 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
 - The Cheshire Cat in the EA intro has inverted colours, and the background stays black.
 - No white flash while the game window opens: it stays black until the first picture.
 - Faster start-up: the game no longer looks for thousands of language files that don't exist.
+- About 4 seconds less before the game even starts: Steam no longer re-runs the game's one-time install check
+  (DirectX and language settings) on every launch. Uninstalling, or Steam's **Verify integrity**, brings it back.
 
 **Achievements**
 - Achievement popups in different styles: Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5, or Alice.

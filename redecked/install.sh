@@ -139,5 +139,19 @@ if [ -f "$ENGINE" ]; then
     say "Startup logos: each one can be skipped with a press"
 fi
 
+# ---- faster launch -----------------------------------------------------------------------------------------------
+# Steam re-runs the game's install script before every launch (its registry step), booting Proton just for that: ~4 s.
+# Once the first launch has written those keys and the redistributables, the script has nothing left to do, so it is
+# set aside. uninstall.sh (or Steam's Verify integrity) brings it back.
+SYSREG="$LIB/steamapps/compatdata/$APPID/pfx/system.reg"
+if [ -f "$GAME/installscript.vdf" ] && [ -f "$SYSREG" ] \
+   && grep -q 'EA Games\\\\Alice Madness Returns\]' "$SYSREG" \
+   && grep -A5 'Valve\\\\Steam\\\\Apps\\\\19680\]' "$SYSREG" | grep -q '"vcredist"=dword:00000001'; then
+    mv "$GAME/installscript.vdf" "$GAME/installscript.vdf.redecked-off"
+    say "Launch speed-up: Steam's per-launch install check is skipped (it already ran once)"
+elif [ -f "$GAME/installscript.vdf" ]; then
+    say "Launch speed-up skipped: start Alice once from Steam first, then run this installer again"
+fi
+
 say "Done! Start Alice from Steam. In game: L3 + R3 (or F1) opens the ReDecked settings."
 echo "    To undo everything: run uninstall.sh"
