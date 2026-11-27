@@ -323,6 +323,7 @@ namespace AliceMod
 		AWorldInfo* g_bloomWorldInfo = nullptr;
 		uint32_t g_bloomGen = 0;
 		uint32_t WorldGen(AWorldInfo* wi);
+		std::atomic<double> g_mapChangedAt{ 0.0 }; // when WorldGen last saw a new map
 
 		float BloomFactor() { return (float)(std::clamp(g_cfg.bloom, 0.0, 100.0) / 100.0); }
 
@@ -396,6 +397,7 @@ namespace AliceMod
 				t + 0.5f < g_world.time)
 			{
 				g_worldGen++;
+				g_mapChangedAt = Now();
 				const std::string map = o->GetName();
 				g_feIsEntry = map.rfind("AliceEntry", 0) == 0;
 				LogF("[alice] map %s%s", map.c_str(), g_feIsEntry ? " (front end: the game's own FOV, no fast-forward)" : "");
@@ -684,8 +686,25 @@ namespace AliceMod
 		}
 
 		std::atomic<double> g_deathAt{ 0.0 };
+		// Only a real death: Alice in play with no health left. Continue / Load Checkpoint also passes the controller
+		// through its Dead state (the 04:28 log: "died" on the title screen, 0.2 s before Chapter1 loaded).
+		bool ReallyDead(const char* how)
+		{
+			AAlicePlayerController* pc = g_State.AlicePlayerController;
+			AAlicePawn* pawn = pc ? pc->MyAlicePawn : nullptr;
+			const char* no = !pc ? "no controller" : !pawn ? "no pawn" : pawn->Health > 0 ? "health above 0"
+				: InFrontEnd(pc->WorldInfo, pc) ? "front end" : Now() - g_mapChangedAt.load() < 3.0 ? "map just loaded" : nullptr;
+			if (no)
+			{
+				static double s_logged = 0.0;
+				if (Now() - s_logged > 2.0) { s_logged = Now(); Log("[haptics] %s ignored: %s (a load, not a death)", how, no); }
+				return false;
+			}
+			return true;
+		}
 		void OnAliceDeath(const char* how)
 		{
+			if (!ReallyDead(how)) return;
 			const double now = Now();
 			if (now - g_deathAt.load() < 4.0) return; // one death, one boom (the event and the health check both see it)
 			g_deathAt = now;
@@ -726,7 +745,7 @@ namespace AliceMod
 			const bool ok = SteamToast::Show("alice_" + std::to_string(achvId), AchievementOverlay::NameOf(i), AchievementOverlay::DescOf(i), icon);
 			AchievementOverlay::g_steamToasts = ok;
 			Log("[steam] achievement %d: %s", achvId, ok ? "shown by Steam" : "Steam could not show it, our popup instead");
-			if (!ok && sound) PlayCue(6);
+			if (sound) PlayCue(6); // Steam's own sound (sounds/steam.wav): the toast itself shows without one in game
 		}
 
 		void PlayFeedback(const char* why, int achvId)
@@ -2019,7 +2038,7 @@ namespace AliceMod
 			const bool on = pawn && pawn->bInHysteriaMode;
 			static bool s_alive = true;
 			const bool alive = !pawn || pawn->Health > 0;
-			if (pawn && s_alive && !alive) OnAliceDeath("health 0");
+			if (pawn && s_alive && !alive) OnAliceDeath("health 0"); // ReallyDead() filters loads
 			s_alive = alive;
 			if (pawn != s_hysteriaPawn) { s_hysteriaPawn = pawn; s_hysteria = on; } // a new pawn: no boom for its state
 			else if (on != s_hysteria)
