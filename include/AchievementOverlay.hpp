@@ -2019,9 +2019,11 @@ namespace AchievementOverlay
     // ---- AliceMod: console-style unlock popups -----------------------------------------------------------------
     // Look-alikes drawn from plain shapes (no logos or console artwork); every style keeps the chime and vibration,
     // which come from PushToast's callback, not from the drawing.
-    // Style: 0 Alice (MadnessPatch's card), 1 Xbox 360, 2 Xbox One / Series X, 3 PS3, 4 PS4, 5 PS5.
+    // Style: 0 Alice (MadnessPatch's card), 1 Xbox 360, 2 Xbox One / Series X, 3 PS3, 4 PS4, 5 PS5, 6 Steam (Steam's own
+    // toast, shown by the Steam client; nothing is drawn here while g_steamToasts says Steam is showing them).
     // Corner: 0 the style's usual place, 1 top left, 2 top centre, 3 top right, 4 bottom left, 5 bottom centre, 6 bottom right.
-    inline int g_toastStyle = 0;
+    inline int g_toastStyle = 6;
+    inline std::atomic<bool> g_steamToasts{ true }; // style 6: false after Steam could not show one (draw ours instead)
     inline int g_toastCorner = 0;
 
     inline int ToastDefaultCorner(int style)
@@ -2426,7 +2428,12 @@ namespace AchievementOverlay
         if (g_toastDescWrap.size() < g_toasts.size()) g_toastDescWrap.resize(g_toasts.size());
 
         // AliceMod: style and screen position
-        const int style = (g_toastStyle >= 0 && g_toastStyle <= 5) ? g_toastStyle : 0;
+        int style = (g_toastStyle >= 0 && g_toastStyle <= 6) ? g_toastStyle : 0;
+        if (style == 6)
+        {
+            if (g_steamToasts.load()) return; // Steam shows it
+            style = 0;                        // Steam could not: the Alice card instead
+        }
         int corner = g_toastCorner;
         if (corner < 1 || corner > 6) corner = ToastDefaultCorner(style);
         const bool fromTop = corner <= 3;

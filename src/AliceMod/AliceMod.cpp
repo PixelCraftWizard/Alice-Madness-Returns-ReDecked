@@ -39,7 +39,7 @@ namespace AliceMod
 			double ff = 1.0;           // hold B for 2 s to run the game faster
 			double ffSpeed = 8.0;      // x, 2..8
 			double probe = 1.0;        // stutter probe (StutterProbe.cpp), read at start
-			double toastStyle = 0.0;   // AchievementOverlay::g_toastStyle
+			double toastStyle = 6.0;   // AchievementOverlay::g_toastStyle (6 = Steam's own toast)
 			double toastCorner = 0.0;  // AchievementOverlay::g_toastCorner
 			double bloom = 100.0;      // % of the game's own bloom, 0..100
 			double cutsceneFov = 1.0;  // cutscenes keep the game's own FOV
@@ -67,7 +67,7 @@ namespace AliceMod
 			{ "HoldBFastForward", &g_cfg.ff, 0, 1 },
 			{ "FastForwardSpeed", &g_cfg.ffSpeed, 2, 8 },
 			{ "LogStutters", &g_cfg.probe, 0, 1 },
-			{ "AchievementStyle", &g_cfg.toastStyle, 0, 5 },
+			{ "AchievementStyle", &g_cfg.toastStyle, 0, 6 },
 			{ "AchievementPosition", &g_cfg.toastCorner, 0, 6 },
 			{ "Bloom", &g_cfg.bloom, 0, 100 },
 			{ "GameFOVInCutscenes", &g_cfg.cutsceneFov, 0, 1 },
@@ -457,7 +457,7 @@ namespace AliceMod
 
 		const Cue& CueFor(int style)
 		{
-			static const Cue cues[6] = {
+			static const Cue cues[7] = {
 				// Alice: the rising E chime
 				{ L"alice", 1.8, { { 0.00, 659.26, 1.0, 3.0, 0 }, { 0.11, 987.77, 1.0, 3.0, 0 }, { 0.22, 1318.51, 1.0, 3.0, 0 } }, 0.0 },
 				// Xbox 360: the soft two-note synth "bloop", second note a fifth up, rounded and short
@@ -470,8 +470,10 @@ namespace AliceMod
 				{ L"ps4", 1.2, { { 0.00, 1174.66, 0.9, 6.0, 2 }, { 0.09, 1760.00, 1.0, 5.0, 2 } }, 0.0 },
 				// PS5: a light glassy arpeggio
 				{ L"ps5", 1.6, { { 0.00, 1318.51, 0.7, 4.5, 3 }, { 0.07, 1661.22, 0.8, 4.5, 3 }, { 0.14, 1975.53, 1.0, 3.5, 3 } }, 0.0 },
+				// Steam: only when Steam cannot show its toast (then sounds/steam.wav, Steam's own, if the installer copied it)
+				{ L"steam", 1.2, { { 0.00, 1174.66, 0.8, 5.0, 3 }, { 0.08, 1567.98, 1.0, 4.0, 3 } }, 0.0 },
 			};
-			return cues[std::clamp(style, 0, 5)];
+			return cues[std::clamp(style, 0, 6)];
 		}
 
 		std::vector<float> Render(const Cue& cue)
@@ -555,9 +557,9 @@ namespace AliceMod
 		std::mutex g_wavMutex;
 		const std::vector<uint8_t>& CueWav(int style)
 		{
-			static std::vector<uint8_t> wavs[6];
+			static std::vector<uint8_t> wavs[7];
 			std::lock_guard<std::mutex> lock(g_wavMutex);
-			std::vector<uint8_t>& w = wavs[std::clamp(style, 0, 5)];
+			std::vector<uint8_t>& w = wavs[std::clamp(style, 0, 6)];
 			if (w.empty()) w = ToWav(Render(CueFor(style)));
 			return w;
 		}
@@ -698,21 +700,45 @@ namespace AliceMod
 		// "OptionHighLightSound", plus Open/Close/Select/SelectBack/StartPage/UpgradeWeaponSuccess, which get no tick).
 		UFunction* g_pauseMenuSound = nullptr;
 
-		void PlayFeedback(const char* why)
+		void PlayCue(int style)
 		{
-			const int style = std::clamp((int)g_cfg.toastStyle, 0, 5);
+			const std::wstring file = DropInWav(style);
+			if (!file.empty())
+				PlaySoundW(file.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+			else
+				PlaySoundW(reinterpret_cast<LPCWSTR>(CueWav(style).data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+		}
+
+		// Style 6: Steam's own toast (it plays Steam's sound). If Steam can't show it, the Alice card is drawn and the
+		// Steam sound is played here instead, so an unlock is never silent or invisible.
+		void SteamUnlock(int achvId, bool sound)
+		{
+			wchar_t path[MAX_PATH];
+			HMODULE self = nullptr;
+			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&CueFor, &self);
+			std::wstring icon;
+			if (GetModuleFileNameW(self, path, MAX_PATH))
+			{
+				icon = path;
+				icon = icon.substr(0, icon.find_last_of(L'\\') + 1) + L"Achievements\\img\\" + std::to_wstring(achvId < 0 ? 0 : achvId) + L".png";
+			}
+			const size_t i = achvId < 0 ? 0 : (size_t)achvId;
+			const bool ok = SteamToast::Show("alice_" + std::to_string(achvId), AchievementOverlay::NameOf(i), AchievementOverlay::DescOf(i), icon);
+			AchievementOverlay::g_steamToasts = ok;
+			Log("[steam] achievement %d: %s", achvId, ok ? "shown by Steam" : "Steam could not show it, our popup instead");
+			if (!ok && sound) PlayCue(6);
+		}
+
+		void PlayFeedback(const char* why, int achvId)
+		{
+			const int style = std::clamp((int)g_cfg.toastStyle, 0, 6);
 			const bool sound = g_cfg.sound != 0, vibe = g_cfg.vibration != 0;
 			const std::wstring file = sound ? DropInWav(style) : L"";
 			Log("[unlock] %s: %ls sound %s%s, vibration %s (%s)", why, CueFor(style).key, sound ? "on" : "off",
 				file.empty() ? "" : " (recording)", !vibe ? "off" : g_cfg.vibration >= 2 ? "light tap" : "full",
 				ControllerHelper::s_pGamepad ? "SDL pad" : "XInput");
-			if (sound)
-			{
-				if (!file.empty())
-					PlaySoundW(file.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
-				else
-					PlaySoundW(reinterpret_cast<LPCWSTR>(CueWav(style).data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-			}
+			if (style == 6) std::thread(SteamUnlock, achvId, sound).detach();
+			else if (sound) PlayCue(style);
 			if (vibe)
 			{
 				std::vector<double> notes;
@@ -1124,8 +1150,10 @@ namespace AliceMod
 				  L"confirm. Achievements your current save already proves (finished chapters, kill counts) come back "
 				  L"when the game next checks them: start a new game for a completely fresh run." },
 				{ Kind::Choice, L"Popup style", &g_cfg.toastStyle,
-				  L"How the unlock popup looks; each style plays its own sound. Vibration works with every style.",
-				  0, 5, 1, L"", { L"Alice", L"Xbox 360", L"Xbox One / Series X", L"PS3", L"PS4", L"PS5" } },
+				  L"How the unlock popup looks; each style plays its own sound. Steam: Steam's own achievement toast, the "
+				  L"same as a real Steam unlock in Game Mode (only the toast: nothing reaches your Steam profile). "
+				  L"Vibration works with every style.",
+				  0, 6, 1, L"", { L"Alice", L"Xbox 360", L"Xbox One / Series X", L"PS3", L"PS4", L"PS5", L"Steam" } },
 				{ Kind::Choice, L"Popup position", &g_cfg.toastCorner,
 				  L"Where the unlock popup appears. Style default puts it where that console shows it.",
 				  0, 6, 1, L"", { L"Style default", L"Top left", L"Top centre", L"Top right", L"Bottom left", L"Bottom centre",
@@ -1814,7 +1842,7 @@ namespace AliceMod
 	{
 		char why[32];
 		snprintf(why, sizeof(why), "achievement %d", achvId);
-		PlayFeedback(why);
+		PlayFeedback(why, achvId);
 	}
 
 	void FilterPad(XINPUT_STATE* state, bool connected)

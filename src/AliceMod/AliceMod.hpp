@@ -40,6 +40,12 @@ namespace AliceMod
 	// A line in AliceMod.log.
 	void LogF(const char* fmt, ...);
 
+	// SteamToast.cpp: Steam's own achievement toast via the Steam UI's DevTools port (false: draw ours)
+	namespace SteamToast
+	{
+		bool Show(const std::string& achId, const std::wstring& name, const std::wstring& desc, const std::wstring& iconPath);
+	}
+
 	// Stutter probe (StutterProbe.cpp): heartbeats; a watchdog logs what the threads do while one stalls.
 	namespace Probe
 	{
