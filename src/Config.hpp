@@ -64,7 +64,7 @@ inline bool DPIAware = false;
 inline bool UseSDLControllerInput = false;
 inline bool EnableControllerIcons = false;
 inline bool RestoreMenuMouseCursor = false;
-inline int UsePS3ControllerIcons = 0;
+inline int UsePS3ControllerIcons = 3;
 inline bool DisableMouseAcceleration = false;
 inline bool DisableControllerAcceleration = false;
 inline bool TouchpadEnabled = false;
@@ -157,7 +157,7 @@ inline void ReadConfig()
 	UseSDLControllerInput = IniHelper::ReadInteger("Input", "UseSDLControllerInput", 1) == 1;
 	EnableControllerIcons = IniHelper::ReadInteger("Input", "EnableControllerIcons", 1) == 1;
 	RestoreMenuMouseCursor = IniHelper::ReadInteger("Input", "RestoreMenuMouseCursor", 1) == 1;
-	UsePS3ControllerIcons = IniHelper::ReadInteger("Input", "UsePS3ControllerIcons", 0);
+	UsePS3ControllerIcons = IniHelper::ReadInteger("Input", "UsePS3ControllerIcons", 3);
 	DisableMouseAcceleration = IniHelper::ReadInteger("Input", "DisableMouseAcceleration", 1) == 1;
 	DisableControllerAcceleration = IniHelper::ReadInteger("Input", "DisableControllerAcceleration", 1) == 1;
 	TouchpadEnabled = IniHelper::ReadInteger("Input", "TouchpadEnabled", 0) == 1;

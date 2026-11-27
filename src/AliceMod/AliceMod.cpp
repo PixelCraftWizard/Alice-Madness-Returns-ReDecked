@@ -46,7 +46,7 @@ namespace AliceMod
 			double dxvkTexMem = 0.0; // MB for DXVK's d3d9.textureMemory (DXVK default 100); 0 = managed textures in GPU-visible
 			                        // buffers (no file-mapping staging copies, no 10 MB/submission upload throttle), -1 = leave DXVK's default
 			double noAmp = 1.0;        // keep Scaleform's AMP profiler server from starting (DisableScaleformAMP)
-			double prompts = 0.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
+			double prompts = 3.0;      // button prompts, [Input] UsePS3ControllerIcons: 0 auto, 1 Xbox 360, 2 PS3, 3 Steam Deck
 			double matchDisplay = 1.0; // at start: resolution + frame cap from the screen's current mode
 			double renderScale = 0.0;  // % of the output resolution the 3D scene renders at; 0 = auto
 			double physx = 0.0;        // the engine's PhysXLevel (0 off/low, 1 medium, 2 high); not an [AliceMod] key
@@ -56,6 +56,7 @@ namespace AliceMod
 			double menuTicks = 2.0;    // ratchet tick on each menu step: 0 off, 1 soft, 2 firm
 			double hysteriaBoom = 3.0; // rumble when Hysteria starts: 0 off, 1 weak, 2 medium, 3 strong
 			double deathBoom = 3.0;    // rumble when Alice dies (her scream and its boom): 0 off, 1 weak, 2 medium, 3 strong
+			double earlyWindow = 1.0;  // a black window at DLL load, until the game's own window shows (EarlyBlackWindow)
 			double titleFast = 1.0;    // play the title menu's intro fast until Press Start is live (TitleFastForward)
 		} g_cfg;
 
@@ -83,6 +84,7 @@ namespace AliceMod
 			{ "HysteriaRumbleLevel", &g_cfg.hysteriaBoom, 0, 3 },
 			{ "DeathRumbleLevel", &g_cfg.deathBoom, 0, 3 },
 			{ "FastTitleScreen", &g_cfg.titleFast, 0, 1 },
+			{ "EarlyBlackWindow", &g_cfg.earlyWindow, 0, 1 },
 		};
 
 		// DXVK's d3d9.textureMemory (default 100) puts a 32-bit game's managed textures in Windows file mappings the GPU
@@ -1720,6 +1722,71 @@ namespace AliceMod
 
 	// ---- Public ---------------------------------------------------------------------------------------------------
 
+	// Launch cover: the engine spends ~8 s initialising before it creates its window (05:17:09 DLL load -> 05:17:17
+	// window), and Game Mode shows nothing while it waits for a window (long enough for SteamOS to offer a bug
+	// report). A plain black window is opened at DLL load on its own thread and closed 0.3 s after the game's own
+	// window is visible (so gamescope already has the game's window when ours goes), or after 60 s regardless.
+	std::atomic<HWND> g_cover{ nullptr };
+
+	void EarlyCover()
+	{
+		std::thread([] {
+			const ULONGLONG t0 = GetTickCount64();
+			WNDCLASSEXW wc{ sizeof(wc) };
+			wc.lpfnWndProc = [](HWND w, UINT m, WPARAM wp, LPARAM lp) -> LRESULT {
+				if (m == WM_ERASEBKGND || m == WM_PAINT)
+				{
+					PAINTSTRUCT ps;
+					HDC dc = m == WM_PAINT ? BeginPaint(w, &ps) : (HDC)wp;
+					RECT r; GetClientRect(w, &r);
+					FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+					if (m == WM_PAINT) EndPaint(w, &ps);
+					return 1;
+				}
+				return DefWindowProcW(w, m, wp, lp);
+			};
+			wc.hInstance = GetModuleHandleW(nullptr);
+			wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+			wc.hCursor = nullptr;
+			wc.lpszClassName = L"AliceModLaunchCover";
+			if (!RegisterClassExW(&wc)) { LogF("[launch] cover window class failed (%lu)", GetLastError()); return; }
+			const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN);
+			HWND cover = CreateWindowExW(0, wc.lpszClassName, L"Alice: Madness Returns", WS_POPUP, 0, 0, W, H,
+				nullptr, nullptr, wc.hInstance, nullptr);
+			if (!cover) { LogF("[launch] cover window failed (%lu)", GetLastError()); return; }
+			g_cover = cover;
+			ShowWindow(cover, SW_SHOW);
+			UpdateWindow(cover);
+			LogF("[launch] black cover window shown (%dx%d) until the game's window appears", W, H);
+			ULONGLONG gameAt = 0;
+			for (;;)
+			{
+				MSG msg;
+				while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+				const ULONGLONG now = GetTickCount64();
+				if (!gameAt)
+				{
+					struct Find { HWND cover; bool found; } f{ cover, false };
+					EnumWindows([](HWND w, LPARAM fp) -> BOOL {
+						auto& f = *(Find*)fp;
+						DWORD pid = 0;
+						GetWindowThreadProcessId(w, &pid);
+						if (w == f.cover || pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
+						f.found = true;
+						return FALSE;
+					}, (LPARAM)&f);
+					if (f.found) gameAt = now;
+				}
+				if ((gameAt && now - gameAt >= 300) || now - t0 > 60000) break;
+				Sleep(10);
+			}
+			g_cover = nullptr;
+			DestroyWindow(cover);
+			LogF("[launch] cover window closed after %.1f s (%s)", (GetTickCount64() - t0) / 1000.0,
+				gameAt ? "the game's window is up" : "60 s limit");
+		}).detach();
+	}
+
 	// Launch screen: from window creation to the first Present the game draws nothing, and under Proton/gamescope
 	// the bare window shows white. Until that first frame, keep every window of the process filled black.
 	void BlackUntilFirstFrame()
@@ -1732,7 +1799,7 @@ namespace AliceMod
 				EnumWindows([](HWND w, LPARAM shownPtr) -> BOOL {
 					DWORD pid = 0;
 					GetWindowThreadProcessId(w, &pid);
-					if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
+					if (pid != GetCurrentProcessId() || !IsWindowVisible(w) || w == g_cover.load()) return TRUE;
 					auto& first = *(ULONGLONG*)shownPtr;
 					if (!first)
 					{
@@ -1763,6 +1830,7 @@ namespace AliceMod
 	{
 		g_log = _fsopen((SystemHelper::GetModulePath() + "\\AliceMod.log").c_str(), "w", _SH_DENYWR);
 		LoadSettings();
+		if (g_cfg.earlyWindow != 0) EarlyCover();
 		ConfigureDXVK();
 		DisableAmp();
 		TraceOpens(); // the missing-localization cache always; the timing trace with LogStutters
