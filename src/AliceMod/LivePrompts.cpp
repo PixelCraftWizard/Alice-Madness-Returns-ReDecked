@@ -248,7 +248,7 @@ namespace AliceMod
 		//                                      rewritten if the movie had put its own value back.
 		void SyncMovieVars(int set, double now)
 		{
-			struct Known { UGFxMovie* movie; int32_t index; uintptr_t view; int key; double verifyAt; int tries; };
+			struct Known { UGFxMovie* movie; int32_t index; uintptr_t view; int key; double verifyAt; int tries; int waits; };
 			static std::vector<Known> s_movies;
 			static uint32_t s_loads = UINT32_MAX;
 			static double s_rescan = 0.0;
@@ -272,7 +272,7 @@ namespace AliceMod
 				{
 					UObject* o = objs->at(i);
 					if (!o || !o->IsA<UGFxMovie>() || o->IsDefaultObject()) continue;
-					Known k{ static_cast<UGFxMovie*>(o), i, 0, -1, 0.0, 0 };
+					Known k{ static_cast<UGFxMovie*>(o), i, 0, -1, 0.0, 0, 0 };
 					for (const Known& old : s_movies) if (old.movie == k.movie && old.index == i) { k = old; break; }
 					found.push_back(k);
 				}
@@ -297,7 +297,13 @@ namespace AliceMod
 					g.Path = FString(poiPath);
 					CallNative(k.movie, getString, &g);
 					const std::wstring got = g.ReturnValue.ToWideString();
-					if (got.empty()) continue; // this movie has no look-at hint (only the HUD does)
+					if (got.empty())
+					{
+						// No table yet: the HUD builds hintIconNameArr in its first frame, which can come after our
+						// write (seen at launch: the hint said LT until the setting was changed). Keep looking for the HUD.
+						if (k.movie->GetName().find("HUD") != std::string::npos && k.waits++ < 60) k.verifyAt = now + 1.0;
+						continue;
+					}
 					const bool ok = got == poiWant;
 					LogF("[prompts] check %s: look-at hint icon is %ls (%s)", k.movie->GetName().c_str(), got.c_str(), ok ? "right" : "wrong, writing it again");
 					if (!ok && k.tries++ < 5)
@@ -309,7 +315,7 @@ namespace AliceMod
 					}
 					continue;
 				}
-				k.view = view; k.key = key; k.verifyAt = now + 1.0; k.tries = 0;
+				k.view = view; k.key = key; k.verifyAt = now + 1.0; k.tries = 0; k.waits = 0;
 				if (platform)
 				{
 					UGFxMovie_execSetVariableNumber_Params n{};

@@ -99,25 +99,29 @@ def rounded(poly, r, n=4):
                         (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * b[1] + t * t * p2[1]))
     return out
 
-# Shoulders, on the top edge where they are on the Deck: the trigger (L2) stands up behind, the bumper (L1) wraps
-# over the top corner in front of it.
-L2 = catmull(mm([(9.5, 3.0), (9.8, -3.2), (12.8, -6.6), (19, -7.9), (28, -7.6), (34.5, -5.6), (37.2, -2.0), (37.4, 1.0),
-                 (24, 1.0)]), n=8)
-L1 = catmull(mm([(0.6, 13.5), (1.6, 8.0), (4.2, 3.6), (8.5, 0.0), (14, -2.4), (21, -3.6), (29, -3.9), (35, -3.4),
-                 (35.6, 0.2), (24, 0.35), (16, 1.0), (10.5, 3.0), (6.4, 6.0), (3.6, 9.6), (2.2, 14.0)]), n=6)
-R2, R1 = mirror(L2), mirror(L1)
+# Shoulders, drawn apart and floating above the pad like the game's own 360 and PS3 sketches (trigger on top, bumper
+# under it), so the callouts point at each one. The Deck's top edge is left bare where they sit.
+# Trigger (L2): a tall rounded tab with a scooped face. Bumper (L1): the long bar that wraps the top-left corner.
+L2 = catmull(mm([(12.5, -44.5), (11.5, -53), (13.0, -61), (18.5, -65.5), (27, -66.2), (34, -64), (37.2, -58), (37.6, -50),
+                 (36.4, -44.5), (24, -43.6)]), n=8)
+L2_FACE = catmull(mm([(15.5, -47.5), (15.0, -54), (17.5, -60.5), (24, -62.4), (31, -61), (33.8, -55), (33.6, -48.5),
+                      (24, -47.6)]), n=8)
+L1 = catmull(mm([(4.6, -16.5), (5.6, -22.0), (8.2, -26.4), (12.5, -30.0), (18, -32.4), (25, -33.6), (33, -33.9),
+                 (39, -33.4), (40.0, -30.6), (39.4, -27.6), (28, -27.4), (20, -26.6), (15.0, -24.4), (11.6, -21.2),
+                 (9.6, -17.8), (8.8, -15.2), (6.6, -14.6)]), n=6)
+R2, R1, R2_FACE = mirror(L2), mirror(L1), mirror(L2_FACE)
 VOLUME = [rrect(*P(64.0, -1.3), *P(70.3, 0.2), 0.6 * S), rrect(*P(74.6, -1.3), *P(81.5, 0.2), 0.6 * S)]
 
 # callouts: (dot centre, path starting at the dot's edge; the last leg is a ray that stops on the target outline).
 # The labels stay where the game prints them; only the lines move.
 LEFT_X, RIGHT_X = 4.7, 500.1
 CALLOUTS = {
-    'L2': ((1.6, 48.6), [(LEFT_X, 48.6), (P(24, 0)[0], 48.6)], (0, 1), L2),
-    'L1': ((1.6, 103.6), [(LEFT_X, 103.6), (P(5, 0)[0], 103.6)], (0, 1), L1),
+    'L2': ((1.6, 48.6), [(LEFT_X, 48.6)], (1, 0), L2),
+    'L1': ((1.6, 103.6), [(LEFT_X, 103.6)], (1, 0), L1),
     'LS': ((1.6, 278.7), [(LEFT_X, 278.7), (40.0, 278.7), (40.0, 231.0)], None, circle(*LS_C, HOUSING, 96)),
     'DPAD': ((2.0, 354.5), [(5.0, 355.1), (DPAD_C[0], 355.1)], (0, -1), dpad_poly()),
-    'R2': ((503.0, 47.8), [(RIGHT_X, 48.1), (LW - P(24, 0)[0], 48.1)], (0, 1), R2),
-    'R1': ((503.0, 103.0), [(RIGHT_X, 102.8), (LW - P(5, 0)[0], 102.8)], (0, 1), R1),
+    'R2': ((503.0, 47.8), [(RIGHT_X, 48.1)], (-1, 0), R2),
+    'R1': ((503.0, 103.0), [(RIGHT_X, 102.8)], (-1, 0), R1),
     'Y': ((503.0, 174.4), [(RIGHT_X, 174.1)], (-1, 0), circle(*FACE['Y'], BTN_R, 64)),
     'B': ((503.0, 214.4), [(RIGHT_X, 214.1), (495.5, 214.1), (495.5, FACE['B'][1])], (-1, 0), circle(*FACE['B'], BTN_R, 64)),
     'A': ((503.0, 256.1), [(RIGHT_X, 255.2), (FACE['A'][0], 255.2)], (0, -1), circle(*FACE['A'], BTN_R, 64)),
@@ -319,13 +323,14 @@ def draw():
                 cx, cy = P(xm if side > 0 else MX(xm), y)
                 SVG.append('<ellipse cx="%.2f" cy="%.2f" rx="%.2f" ry="%.2f" fill="#000" fill-opacity="0.8"/>'
                            % (cx, cy, 1.45 * S, 0.65 * S))
-    # shoulders on the top edge: trigger behind, bumper in front
-    for trig, bump, side in ((L2, L1, 1), (R2, R1, -1)):
+    # shoulders apart above the pad: trigger on top, bumper below it (as the 360/PS3 sketches show them)
+    for trig, face, bump, side in ((L2, L2_FACE, L1, 1), (R2, R2_FACE, R1, -1)):
         hatch(trig, without=shift(trig, 3 * side, -4), angle=-50 if side > 0 else -130, gap=2.0, op=0.85)
-        ink(trig, w=1.9, passes=3)
+        ink(trig, w=2.2, passes=3)
+        hatch(face, without=shift(face, -2 * side, 3), angle=-50 if side > 0 else -130, gap=2.4, w=0.6, op=0.55, ragged=0.1)
+        ink(face, w=1.0, passes=1, amp=0.35)
         hatch(bump, without=shift(bump, 2 * side, -3), angle=-50 if side > 0 else -130, gap=1.8, op=0.9)
-        SVG.append('<path d="%s" fill="#d9cfbf" fill-opacity="0"/>' % d_of(bump, True))
-        ink(bump, w=1.9, passes=2)
+        ink(bump, w=2.0, passes=2)
 
 def build_svg():
     SVG.clear(); CLIPS.clear()
