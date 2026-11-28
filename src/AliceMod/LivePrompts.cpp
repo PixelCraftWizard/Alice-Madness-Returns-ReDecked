@@ -1,19 +1,16 @@
-// Live button prompts: Xbox 360, PS3 and Steam Deck icons switch at once, in game, without a restart.
+// Live button prompts: Xbox 360, PS3 and Steam Deck icons switch at once, in game, without a restart, menus included.
 //
-// The game keeps the Xbox and PS3 icons in separate textures and picks between them per frame, but the Steam Deck set
-// is drawn in the Xbox textures. Swapping those when the game loads (the old way) fixed the set for the whole session.
-// Now the game loads its own textures, and this rewrites their pixels on the GPU:
+// Pixels: the Steam Deck set is drawn in the Xbox textures, and the Xbox Start in the PS3 START texture (swfpatch.py).
+// The game loads its own textures and this rewrites their pixels on the GPU:
 //   - Win32/ReDecked/prompts.pak (tools/SteamDeckPrompts/livepack.py, built from the player's game files) holds,
 //     per prompt texture, a hash of each original mip level and the pixels for each icon set.
 //   - IDirect3DTexture9::LockRect/UnlockRect are hooked. When a DXT5 level of a known size is written, its pixels are
 //     hashed at unlock; a match ties that D3D texture to the entry (one reference held, managed pool only, so a device
 //     reset is never blocked). Every later upload of a tied texture is rewritten in place before it reaches the GPU.
 //   - Before each Present, every tied texture showing another set than the one wanted is rewritten (render thread).
-// Two things are not pixels:
-//   - The PS3 look-at hint says L2 (swfpatch.py); the Deck set shows it in place of the Xbox one (LT) by pointing the
-//     HUD's _root.hit_arr_xbox.POIICON at icon_ps3_poi.
-//   - The Controls page drawing (configuration movie) has Deck callout lines: its GFxMovieInfo RawData is swapped in
-//     place, so the page shows the new drawing the next time it opens.
+// Movies: each icon sprite holds an Xbox and a PS3 picture and showed the one for _root.platform_name once, when it
+// was made. livemovies.py gives them (and the Controls page) an onEnterFrame that follows the variables
+// SyncMovieVars writes into every open movie when the set changes, so open menus switch on the next frame too.
 #include "Common.hpp"
 #include "AliceMod.hpp"
 
@@ -40,12 +37,10 @@ namespace AliceMod
 			std::vector<uint64_t> hash;                        // per level, of the game's own pixels
 			std::vector<std::vector<std::vector<uint8_t>>> px; // [variant][level]
 		};
-		struct Movie { std::string name; uint32_t origLen = 0; uint64_t origHash = 0; std::vector<uint8_t> deck; };
 		struct Tied { IDirect3DTexture9* tex; int entry; int offset; int shown; }; // texture level l = pack level l + offset
 		struct Pending { IDirect3DTexture9* tex; UINT level; uint8_t* bits; INT pitch; UINT w, h; };
 
 		std::vector<Entry> g_entries;
-		std::vector<Movie> g_movies;
 		std::vector<std::pair<UINT, UINT>> g_sizes; // every level size in the pack
 		std::vector<Tied> g_tied;
 		std::vector<Pending> g_pending;
@@ -79,7 +74,7 @@ namespace AliceMod
 			try
 			{
 				need(4);
-				if (memcmp(d.data(), "RDP1", 4) != 0) throw 0;
+				if (memcmp(d.data(), "RDP2", 4) != 0) throw 0;
 				q = 4;
 				const uint32_t nt = u32(), nm = u32();
 				for (uint32_t i = 0; i < nt; i++)
@@ -107,25 +102,15 @@ namespace AliceMod
 					}
 					g_entries.push_back(std::move(e));
 				}
-				for (uint32_t i = 0; i < nm; i++)
-				{
-					Movie m;
-					m.name = str();
-					m.origLen = u32(); m.origHash = u64();
-					const uint32_t n = u32();
-					need(n);
-					m.deck.assign(d.begin() + q, d.begin() + q + n);
-					q += n;
-					g_movies.push_back(std::move(m));
-				}
+				if (nm != 0) throw 0; // movies are no longer swapped (livemovies.py)
 			}
 			catch (...)
 			{
-				g_entries.clear(); g_movies.clear(); g_sizes.clear();
+				g_entries.clear(); g_sizes.clear();
 				LogF("[prompts] ReDecked\\prompts.pak is damaged: icons are the game's own");
 				return;
 			}
-			LogF("[prompts] %zu prompt textures, %zu movies ready for live switching", g_entries.size(), g_movies.size());
+			LogF("[prompts] %zu prompt textures ready for live switching", g_entries.size());
 		}
 
 		// Copies one level's pixels into a locked level.
@@ -236,14 +221,6 @@ namespace AliceMod
 		}
 
 		// ---- game thread ----------------------------------------------------------------------------------------
-		bool Alive(UObject* o)
-		{
-			if (!o) return false;
-			auto* objs = UObject::GObjObjects();
-			const int32_t i = o->ObjectInternalInteger;
-			return objs && i >= 0 && i < (int32_t)objs->size() && objs->at(i) == o;
-		}
-
 		int WantedSet()
 		{
 			if (UsePS3ControllerIcons == 3) return DECK;
@@ -252,76 +229,76 @@ namespace AliceMod
 			return ControllerHelper::GetGamepadStyle() == ControllerHelper::GamepadStyle::PlayStation ? PS3 : XBOX;
 		}
 
-		// The HUD builds its button hints from _root.hit_arr_<platform>[keyword]; the Deck shows the PS3 look-at hint.
-		void SyncLookHint(int set, double now)
+		void CallNative(UObject* o, UFunction* f, void* params)
 		{
-			static UGFxMovie* s_hud = nullptr;
-			static uintptr_t s_movie = 0;
-			static bool s_deckWritten = false;
-			static double s_next = 0.0, s_find = 0.0;
-			if (now < s_next) return;
-			s_next = now + 0.5;
-			if (!Alive((UObject*)s_hud) || !s_hud->pMovie.Dummy) s_hud = nullptr;
-			if (s_hud && s_hud->pMovie.Dummy != s_movie) { s_movie = s_hud->pMovie.Dummy; s_deckWritten = false; }
-			if (set != DECK && !s_deckWritten) return; // the movie's own value is already right
-			if (!s_hud)
-			{
-				if (now < s_find) return;
-				s_find = now + 2.0;
-				s_hud = reinterpret_cast<UGFxMovie*>(UObject::FindFirstOf<UAliceGFxMovie_HUD>());
-				if (!s_hud || !s_hud->pMovie.Dummy) { s_hud = nullptr; return; }
-				s_movie = s_hud->pMovie.Dummy; s_deckWritten = false;
-			}
-			static UFunction* setString = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableString");
-			if (!setString) return;
-			struct { FString Path; FString S; } p;
-			p.Path = FString(L"_root.hit_arr_xbox.POIICON");
-			p.S = FString(set == DECK ? L"icon_ps3_poi" : L"icon_xbox_poi");
-			s_hud->ProcessEvent(setString, &p, nullptr);
-			s_deckWritten = set == DECK;
+			const uint16_t saved = f->iNative;
+			f->iNative = 0;
+			o->ProcessEvent(f, params, nullptr);
+			f->iNative = saved;
 		}
 
-		// The Controls page movie: the Deck drawing has its own callout lines. Swapped in its RawData, in place (the
-		// Deck movie is the smaller one, so the game's buffer is kept).
-		void SyncMovies(int set)
+		// Every open movie is told the icon set at once (livemovies.py makes the icons and the Controls page follow):
+		//   _root.platform_id / platform_name  Xbox (2) or PS3 (3), what GetPlatform answers (ScriptPatches.cpp);
+		//                                      left alone when the game shows keyboard prompts
+		//   _root.rdDeck                       the Controls page shows the Steam Deck callouts
+		//   _root.hit_arr_xbox.POIICON         the HUD's look-at hint: L2 (the PS3 one) for the Deck, LT for Xbox
+		void SyncMovieVars(int set, double now)
 		{
-			static int s_shown = 0; // 0 the game's, 1 Deck
-			static bool s_off = false;
-			static UGFxMovieInfo* s_info = nullptr;
-			static std::vector<uint8_t> s_orig;
-			const int want = set == DECK ? 1 : 0;
-			if (want == s_shown || s_off || g_movies.empty()) return;
-			const Movie& m = g_movies[0];
-			if (!Alive((UObject*)s_info))
+			struct Known { UGFxMovie* movie; int32_t index; uintptr_t view; int key; };
+			static std::vector<Known> s_movies;
+			static uint32_t s_loads = UINT32_MAX;
+			static double s_rescan = 0.0;
+			static UFunction* setString = nullptr, * setNumber = nullptr, * setBool = nullptr;
+			if (!setString)
 			{
-				s_info = nullptr;
-				auto* objs = UObject::GObjObjects();
-				for (int32_t i = 0; objs && i < (int32_t)objs->size() && !s_info; i++)
+				setString = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableString");
+				setNumber = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableNumber");
+				setBool = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableBool");
+			}
+			if (!setString || !setNumber || !setBool) return;
+
+			auto* objs = UObject::GObjObjects();
+			if (!objs) return;
+			if (s_loads != g_State.gfxMovieLoads || now >= s_rescan)
+			{
+				s_loads = g_State.gfxMovieLoads; s_rescan = now + 2.0;
+				std::vector<Known> found;
+				for (int32_t i = 0; i < (int32_t)objs->size(); i++)
 				{
 					UObject* o = objs->at(i);
-					if (o && o->IsA<UGFxMovieInfo>() && !o->IsDefaultObject() && o->GetName() == m.name && o->Outer && o->Outer->GetName() == m.name)
-						s_info = reinterpret_cast<UGFxMovieInfo*>(o);
+					if (!o || !o->IsA<UGFxMovie>() || o->IsDefaultObject()) continue;
+					Known k{ static_cast<UGFxMovie*>(o), i, 0, -1 };
+					for (const Known& old : s_movies) if (old.movie == k.movie && old.index == i) { k = old; break; }
+					found.push_back(k);
 				}
-				if (!s_info) return; // not loaded yet: try again next frame
+				s_movies.swap(found);
 			}
-			struct Bytes { uint8_t* ArrayData; int32_t ArrayCount, ArrayMax; }; // TArray<BYTE>'s layout, fields public
-			auto& raw = *reinterpret_cast<Bytes*>(&s_info->RawData);
-			if (s_orig.empty())
+
+			const int platform = EnableControllerIcons && ControllerHelper::IsConnected() ? (set == PS3 ? 3 : 2) : 0;
+			const int key = platform * 2 + (set == DECK);
+			for (Known& k : s_movies)
 			{
-				if ((uint32_t)raw.ArrayCount != m.origLen || Fnv(0xcbf29ce484222325ull, raw.ArrayData, raw.ArrayCount) != m.origHash
-					|| raw.ArrayMax < (int32_t)m.deck.size())
+				if (k.index >= (int32_t)objs->size() || objs->at(k.index) != k.movie) continue;
+				const uintptr_t view = k.movie->pMovie.Dummy;
+				if (!view) { k.view = 0; continue; }
+				if (view == k.view && key == k.key) continue;
+				k.view = view; k.key = key;
+				if (platform)
 				{
-					s_off = true;
-					LogF("[prompts] the %s movie is not the one the pack was built from: its drawing stays as it is", m.name.c_str());
-					return;
+					UGFxMovie_execSetVariableNumber_Params n{};
+					n.Path = FString(L"_root.platform_id"); n.F = (float)platform;
+					CallNative(k.movie, setNumber, &n);
+					UGFxMovie_execSetVariableString_Params s{};
+					s.Path = FString(L"_root.platform_name"); s.S = FString(platform == 3 ? L"ps3" : L"xbox");
+					CallNative(k.movie, setString, &s);
 				}
-				s_orig.assign(raw.ArrayData, raw.ArrayData + raw.ArrayCount);
+				UGFxMovie_execSetVariableBool_Params b{};
+				b.Path = FString(L"_root.rdDeck"); b.B = set == DECK;
+				CallNative(k.movie, setBool, &b);
+				UGFxMovie_execSetVariableString_Params poi{};
+				poi.Path = FString(L"_root.hit_arr_xbox.POIICON"); poi.S = FString(set == DECK ? L"icon_ps3_poi" : L"icon_xbox_poi");
+				CallNative(k.movie, setString, &poi);
 			}
-			const std::vector<uint8_t>& src = want ? m.deck : s_orig;
-			memcpy(raw.ArrayData, src.data(), src.size());
-			raw.ArrayCount = (int32_t)src.size();
-			s_shown = want;
-			LogF("[prompts] %s movie: %s drawing (shows when the page next opens)", m.name.c_str(), want ? "Steam Deck" : "the game's");
 		}
 	}
 
@@ -364,7 +341,6 @@ namespace AliceMod
 	{
 		const int set = WantedSet();
 		if (g_want.exchange(set) != set) LogF("[prompts] icon set now %s", set == DECK ? "Steam Deck" : set == PS3 ? "PS3" : "Xbox 360");
-		SyncLookHint(set, now);
-		SyncMovies(set);
+		SyncMovieVars(set, now);
 	}
 }

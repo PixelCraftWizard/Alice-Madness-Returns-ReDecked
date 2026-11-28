@@ -58,8 +58,9 @@ OUT="$TMP/SteamDeckPrompts"
 python3 -I "$T/deckart.py" "$TMP/AliceGame.u" "$OUT" "$TMP/preview" >/dev/null
 python3 -I "$T/swfpatch.py" "$TMP/AliceGame.u" "$OUT" >/dev/null
 python3 -I "$T/deckpad.py" "$TMP/AliceGame.u" "$OUT" "$TMP/preview" >/dev/null
+python3 -I "$T/livemovies.py" "$TMP/AliceGame.u" "$OUT" >/dev/null
 # Live switching: the game keeps its own textures; AliceMod rewrites them on the GPU for the icon set in use, from
-# ReDecked/prompts.pak. Only the two repointed movies go to mods/SteamDeckPrompts (livepack.py replaces that folder).
+# ReDecked/prompts.pak, and the four patched movies follow it while open (livepack.py replaces mods/SteamDeckPrompts).
 mkdir -p "$WIN32/mods"
 python3 -I "$T/livepack.py" "$TMP/AliceGame.u" "$OUT" "$WIN32" >/dev/null
 say "Built the button prompts: $(find "$WIN32/mods/SteamDeckPrompts" -type f | wc -l) movies + ReDecked/prompts.pak (Xbox, PS3 and Steam Deck switch live)"

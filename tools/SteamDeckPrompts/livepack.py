@@ -4,19 +4,19 @@ The prompt textures are no longer swapped when the game loads (that tied the ico
 The game loads its own textures; AliceMod (LivePrompts.cpp) recognises each one on the GPU by a hash of its pixels
 as it is uploaded and rewrites the pixels for the icon set in use: Xbox 360, PS3 or Steam Deck, at any time.
 
-Input: the folder deckart.py / swfpatch.py / deckpad.py wrote (loose-loader .bin exports) and the decompressed
-AliceGame.u. Output under <Win32>:
-  mods/SteamDeckPrompts/AliceGameUI/GFxMovieInfo/{HUD.HUD,uiShare.uiShare}.bin  (always loaded: they only repoint the
-      Xbox Start shapes at the PS3 START texture and relabel the PS3 look-at hint L2; the right pixels come from here)
-  ReDecked/prompts.pak  (texture variants + the Steam Deck Controls-page movie)
+Input: the folder deckart.py / swfpatch.py / deckpad.py / livemovies.py wrote (loose-loader .bin exports) and the
+decompressed AliceGame.u. Output under <Win32>:
+  mods/SteamDeckPrompts/AliceGameUI/GFxMovieInfo/{HUD.HUD,uiShare.uiShare,weapons.weapons,configuration.configuration}.bin
+      (always loaded, whatever the icon set: livemovies.py's live icons and Controls page, swfpatch.py's Start shapes
+      and L2 look-at hint; the pixels for the set in use come from the pack)
+  ReDecked/prompts.pak  (texture variants)
 
-Pack (little endian): b'RDP1', u32 textures, u32 movies
+Pack (little endian): b'RDP2', u32 textures, u32 0
   texture: u8 name length, name, u32 width, u32 height, u32 levels, u32 variants, u8 variant for [xbox, ps3, deck],
            u64 FNV-1a of each original level, then each variant's levels (DXT5, sizes from the dimensions);
            variant 0 is the game's own art
-  movie:   u8 name length, name, u32 original RawData length, u64 FNV-1a of it, u32 Steam Deck length, its bytes
 
-usage: python3 livepack.py <AliceGame.u decompressed> <deckart/swfpatch/deckpad output> <Win32 folder>
+usage: python3 livepack.py <AliceGame.u decompressed> <deckart/swfpatch/deckpad/livemovies output> <Win32 folder>
 """
 import sys, os, struct, shutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -80,11 +80,6 @@ def xbox_start(P, name, src, sizes, n):
             out.append(deckart.bilinear(spx, sw, sh, (slg[0] - lx) * sw / slg[0] - 0.5, ly * sh / slg[1] - 0.5))
     return chain(out, t['w'], t['h'], n)
 
-def rawdata(blob):
-    swf = blob.find(b'GFX'); n = struct.unpack_from('<I', blob, swf - 4)[0]
-    assert swf > 0 and n <= len(blob) - swf
-    return bytes(blob[swf:swf + n])
-
 def main():
     pkg, built, win32 = sys.argv[1:4]
     P = Pkg(open(pkg, 'rb').read())
@@ -105,30 +100,20 @@ def main():
             variants.append(xbox_start(P, name, START[name], sizes, len(orig))); use[XBOX] = 2
         entries.append((name, t['w'], t['h'], orig, variants, use))
         print(name, t['w'], t['h'], 'levels', len(orig), 'variants', len(variants))
-    movies = []
-    cfg = os.path.join(built, 'AliceGameUI', 'GFxMovieInfo', 'configuration.configuration.bin')
-    if os.path.exists(cfg):
-        for i, e in enumerate(P.exports):
-            if P.clsname(e) == 'GFxMovieInfo' and e['name'] == 'configuration':
-                o = rawdata(P.d[e['off']:e['off'] + e['size']]); d = rawdata(open(cfg, 'rb').read())
-                movies.append(('configuration', o, d)); print('configuration movie', len(o), '->', len(d))
-    out = bytearray(b'RDP1' + struct.pack('<II', len(entries), len(movies)))
+    out = bytearray(b'RDP2' + struct.pack('<II', len(entries), 0))
     for name, w, h, orig, variants, use in entries:
         nb = name.encode()
         out += struct.pack('<B', len(nb)) + nb + struct.pack('<IIII', w, h, len(orig), len(variants)) + bytes(use)
         out += b''.join(struct.pack('<Q', fnv(l[2])) for l in orig)
         for v in variants: out += b''.join(v)
-    for name, o, d in movies:
-        nb = name.encode()
-        out += struct.pack('<B', len(nb)) + nb + struct.pack('<IQI', len(o), fnv(o), len(d)) + d
     os.makedirs(os.path.join(win32, 'ReDecked'), exist_ok=True)
     open(os.path.join(win32, 'ReDecked', 'prompts.pak'), 'wb').write(out)
     dst = os.path.join(win32, 'mods', 'SteamDeckPrompts')
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(os.path.join(dst, 'AliceGameUI', 'GFxMovieInfo'))
-    for n in ('HUD.HUD.bin', 'uiShare.uiShare.bin'):
+    for n in ('HUD.HUD.bin', 'uiShare.uiShare.bin', 'weapons.weapons.bin', 'configuration.configuration.bin'):
         shutil.copy(os.path.join(built, 'AliceGameUI', 'GFxMovieInfo', n), os.path.join(dst, 'AliceGameUI', 'GFxMovieInfo', n))
-    print('prompts.pak', len(out), 'bytes,', len(entries), 'textures,', len(movies), 'movies')
+    print('prompts.pak', len(out), 'bytes,', len(entries), 'textures')
 
 if __name__ == '__main__':
     main()
