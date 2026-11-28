@@ -99,21 +99,27 @@ def rounded(poly, r, n=4):
                         (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * b[1] + t * t * p2[1]))
     return out
 
-# Shoulders, drawn apart and floating above the pad like the game's own 360 and PS3 sketches (trigger on top, bumper
-# under it), so the callouts point at each one. The outlines are the real ones traced from Valve's drawing (front
-# view): the trigger (L2) is a wide low paddle with a rounded top, the bumper (L1) a band that wraps the rounded top
-# corner and ends square near the View button. Each is lifted straight up from where it sits on the Deck.
-def lift(pts, dy): return [(x, y + dy) for x, y in pts]
-def inset(poly, k):
-    cx = sum(x for x, _ in poly) / len(poly); cy = sum(y for _, y in poly) / len(poly)
-    return [(cx + (x - cx) * k, cy + (y - cy) * k) for x, y in poly]
-_L2 = [(9.7, 2.6), (9.8, -3.2), (12.8, -6.6), (19, -7.9), (28, -7.6), (34.5, -5.6), (37.2, -2.0), (37.4, 2.4),
-       (30, 3.2), (23, 3.4), (16, 3.1)]
-_L1 = [(0.6, 13.5), (1.6, 8.0), (4.2, 3.6), (8.5, 0.0), (14, -2.4), (21, -3.6), (29, -3.9), (35, -3.4), (35.6, 0.2),
-       (24, 0.35), (16, 1.0), (10.5, 3.0), (6.4, 6.0), (3.6, 9.6), (2.2, 14.0)]
-L2 = catmull(mm(lift(_L2, -54.0)), n=8)
-L2_FACE = catmull(mm(inset(lift(_L2, -54.0), 0.72)), n=8)
-L1 = catmull(mm(lift(_L1, -32.0)), n=6)
+# Shoulders, drawn apart above the pad the way the game's 360 and PS3 sketches show theirs: seen from the top of the
+# controller, front edge toward the pad, so the trigger (L2, at the back) sits above the bumper (L1, at the front).
+# Outlines traced from the top view in Valve's drawing (sheet 1, row E; the view is drawn rotated 180 degrees there),
+# read off a 150 dpi render (5.906 px per mm) whose x = 272 is the Deck's outer end and y grows toward the back.
+# L1 is the long slab along the top edge, square at its inner end; L2 the paddle behind it, its face scooped.
+_CAD = 5.906
+def _top(pts, x_out=272.0): return [((x_out - x) / _CAD, y / _CAD) for x, y in pts]  # v grows toward the back = up the page
+_L1_TOP = _top([(30, 27), (130, 27), (230, 27), (252, 32), (264, 43), (268, 58), (263, 71), (170, 90), (122, 99),
+                (98, 96), (72, 86), (46, 79), (26, 77), (16, 70), (12, 55), (16, 36)])
+_L2_TOP = _top([(104, 113), (264, 80), (270, 96), (268, 128), (259, 158), (241, 179), (212, 191), (172, 197),
+                (149, 193), (133, 180), (119, 156), (109, 133)])
+_L2_SCOOP = _top([(116, 118), (255, 89), (256, 112), (250, 140), (238, 161), (217, 173), (186, 183), (166, 185),
+                  (151, 181), (139, 169), (127, 148)])
+SH = 2.45                   # px per mm for the shoulder pieces (about the size of the 360/PS3 ones)
+SH_X = 47.0                 # their outer ends line up where the game's callouts stop (~x 50)
+def _place(pts, y_mid, ref):
+    ys = [v for _, v in ref]; vm = (min(ys) + max(ys)) / 2
+    return [(SH_X + u * SH, y_mid - (v - vm) * SH) for u, v in pts]
+L2 = catmull(_place(_L2_TOP, 47.0, _L2_TOP), n=6)
+L2_FACE = catmull(_place(_L2_SCOOP, 47.0, _L2_TOP), n=6)
+L1 = catmull(_place(_L1_TOP, 106.0, _L1_TOP), n=6)
 R2, R1, R2_FACE = mirror(L2), mirror(L1), mirror(L2_FACE)
 VOLUME = [rrect(*P(64.0, -1.3), *P(70.3, 0.2), 0.6 * S), rrect(*P(74.6, -1.3), *P(81.5, 0.2), 0.6 * S)]
 
@@ -336,6 +342,9 @@ def draw():
         ink(face, w=1.0, passes=1, amp=0.35)
         hatch(bump, without=shift(bump, 2 * side, -3), angle=-50 if side > 0 else -130, gap=1.8, op=0.9)
         ink(bump, w=2.0, passes=2)
+    for poly, name in ((L2_FACE, 'L2'), (L1, 'L1'), (R2_FACE, 'R2'), (R1, 'R1')):
+        cx = sum(x for x, _ in poly) / len(poly); cy = sum(y for _, y in poly) / len(poly)
+        text(cx, cy + 4.0, name, 11.5)
 
 def build_svg():
     SVG.clear(); CLIPS.clear()
