@@ -241,16 +241,21 @@ namespace AliceMod
 		//   _root.platform_id / platform_name  Xbox (2) or PS3 (3), what GetPlatform answers (ScriptPatches.cpp);
 		//                                      left alone when the game shows keyboard prompts
 		//   _root.rdDeck                       the Controls page shows the Steam Deck callouts
-		//   _root.hit_arr_xbox.POIICON         the HUD's look-at hint: L2 (the PS3 one) for the Deck, LT for Xbox
+		//   _root.hintIconNameArr.xbox.POIICON the HUD's look-at hint icon: L2 (the PS3 one) for the Deck, LT for Xbox.
+		//                                      (addIconOnScreen asks GetCalloutPlatform and reads hintIconNameArr; the
+		//                                      hit_arr_* tables only feed the %MOVE%-style text keywords.)
+		//                                      Prompt check: about a second after writing, it is read back, logged and
+		//                                      rewritten if the movie had put its own value back.
 		void SyncMovieVars(int set, double now)
 		{
-			struct Known { UGFxMovie* movie; int32_t index; uintptr_t view; int key; };
+			struct Known { UGFxMovie* movie; int32_t index; uintptr_t view; int key; double verifyAt; int tries; };
 			static std::vector<Known> s_movies;
 			static uint32_t s_loads = UINT32_MAX;
 			static double s_rescan = 0.0;
-			static UFunction* setString = nullptr, * setNumber = nullptr, * setBool = nullptr;
+			static UFunction* setString = nullptr, * setNumber = nullptr, * setBool = nullptr, * getString = nullptr;
 			if (!setString)
 			{
+				getString = UFunction::FindFunction("Function GFxUI.GFxMovie.GetVariableString");
 				setString = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableString");
 				setNumber = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableNumber");
 				setBool = UFunction::FindFunction("Function GFxUI.GFxMovie.SetVariableBool");
@@ -267,7 +272,7 @@ namespace AliceMod
 				{
 					UObject* o = objs->at(i);
 					if (!o || !o->IsA<UGFxMovie>() || o->IsDefaultObject()) continue;
-					Known k{ static_cast<UGFxMovie*>(o), i, 0, -1 };
+					Known k{ static_cast<UGFxMovie*>(o), i, 0, -1, 0.0, 0 };
 					for (const Known& old : s_movies) if (old.movie == k.movie && old.index == i) { k = old; break; }
 					found.push_back(k);
 				}
@@ -281,8 +286,30 @@ namespace AliceMod
 				if (k.index >= (int32_t)objs->size() || objs->at(k.index) != k.movie) continue;
 				const uintptr_t view = k.movie->pMovie.Dummy;
 				if (!view) { k.view = 0; continue; }
-				if (view == k.view && key == k.key) continue;
-				k.view = view; k.key = key;
+				const wchar_t* poiPath = L"_root.hintIconNameArr.xbox.POIICON";
+				const wchar_t* poiWant = set == DECK ? L"icon_ps3_poi" : L"icon_xbox_poi";
+				if (view == k.view && key == k.key)
+				{
+					// Prompt check: read the look-at icon back once, fix it if the movie overwrote it.
+					if (k.verifyAt == 0.0 || now < k.verifyAt || !getString) continue;
+					k.verifyAt = 0.0;
+					UGFxMovie_execGetVariableString_Params g{};
+					g.Path = FString(poiPath);
+					CallNative(k.movie, getString, &g);
+					const std::wstring got = g.ReturnValue.ToWideString();
+					if (got.empty()) continue; // this movie has no look-at hint (only the HUD does)
+					const bool ok = got == poiWant;
+					LogF("[prompts] check %s: look-at hint icon is %ls (%s)", k.movie->GetName().c_str(), got.c_str(), ok ? "right" : "wrong, writing it again");
+					if (!ok && k.tries++ < 5)
+					{
+						UGFxMovie_execSetVariableString_Params fix{};
+						fix.Path = FString(poiPath); fix.S = FString(poiWant);
+						CallNative(k.movie, setString, &fix);
+						k.verifyAt = now + 1.0;
+					}
+					continue;
+				}
+				k.view = view; k.key = key; k.verifyAt = now + 1.0; k.tries = 0;
 				if (platform)
 				{
 					UGFxMovie_execSetVariableNumber_Params n{};
@@ -296,7 +323,7 @@ namespace AliceMod
 				b.Path = FString(L"_root.rdDeck"); b.B = set == DECK;
 				CallNative(k.movie, setBool, &b);
 				UGFxMovie_execSetVariableString_Params poi{};
-				poi.Path = FString(L"_root.hit_arr_xbox.POIICON"); poi.S = FString(set == DECK ? L"icon_ps3_poi" : L"icon_xbox_poi");
+				poi.Path = FString(poiPath); poi.S = FString(poiWant);
 				CallNative(k.movie, setString, &poi);
 			}
 		}

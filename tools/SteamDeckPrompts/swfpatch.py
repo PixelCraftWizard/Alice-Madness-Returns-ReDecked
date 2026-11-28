@@ -9,7 +9,7 @@ AliceMod for the set in use (livepack.py builds the pixels).
 
 The PS3 look-at (point of interest) hint, HUD sprite icon_ps3_poi, is an edit text "<b>L1</b>": on a PC the look
 button is the left trigger, L2 on a PlayStation pad. Same length, so nothing moves. The Steam Deck set shows this
-hint too (AliceMod points _root.hit_arr_xbox.POIICON at icon_ps3_poi), so the Deck says L2 and Xbox keeps LT.
+hint too (AliceMod points _root.hintIconNameArr.xbox.POIICON at icon_ps3_poi), so the Deck says L2 and Xbox keeps LT.
 Output: GFxMovieInfo .bin exports for the loose-file loader.
 
 usage: python3 swfpatch.py <AliceGame.u decompressed (unupk2.py)> <out mods folder>
