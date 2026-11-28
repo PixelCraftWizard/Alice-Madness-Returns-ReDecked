@@ -158,3 +158,6 @@ fi
 
 say "Done! Start Alice from Steam. In game: L3 + R3 (or F1) opens the ReDecked settings."
 echo "    To undo everything: run uninstall.sh"
+echo
+echo "    Thank you for your participation in this mod that I dedicated my time and effort into creating."
+echo "    I hope you enjoy! :)"
