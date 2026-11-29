@@ -1,9 +1,49 @@
 # Alice: Madness Returns — ReDecked
 
-*Your favorite game modified to be a smooth experience for Steam Decks, with quality of life improvements that are meant to enhance the original artistic vision of the game.*
+**ReDecked is a fork of [MadnessPatch](https://github.com/Wemino/MadnessPatch) by Wemino.** It exists for one
+reason: to make the Steam version of *Alice: Madness Returns* look and play as if it had been made specifically for
+the **Steam Deck OLED**.
 
-A Steam Deck edition of [MadnessPatch](https://github.com/Wemino/MadnessPatch) for the Steam version of
-*Alice: Madness Returns*, with an extra layer of Deck-focused features (AliceMod).
+MadnessPatch does the heavy lifting: it fixes and modernises the PC version, and all of that is still here.
+ReDecked takes it as the base and adds a layer built only for the Deck: Deck button prompts, Deck rumble, a
+controller-friendly settings menu, and tuning so the game runs smoothly on the Deck's hardware, display and Proton.
+If you're not playing on a Steam Deck, the original [MadnessPatch](https://github.com/Wemino/MadnessPatch) is
+probably what you want.
+
+## What ReDecked adds, from biggest to smallest
+
+These come on top of everything [MadnessPatch](README-MadnessPatch.md) already does.
+
+1. **Steam Deck button prompts everywhere.** L1/R1/L2/R2 instead of LB/RB/LT/RT, plus the Deck's View and Menu
+   buttons, with a Steam Deck drawing on the Controls page instead of the Xbox 360 controller. You can switch to
+   Xbox 360 or PlayStation 3 prompts at any time and it changes right away in game.
+2. **No running out of memory with full-resolution textures.** The game is 32-bit; ReDecked budgets texture memory
+   and watches the game's address space so high-res textures stay on without crashing.
+3. **Docked or handheld, it just works.** Every time the game starts it matches the screen you're playing on, its
+   resolution and refresh rate, whether that's the Deck's own OLED display or a TV. No graphics menu needed.
+   (Turn it off under **Display → Match the display** if you'd rather set it yourself.)
+4. **An in-game settings menu made for a controller.** Press **L3 + R3** (or F1 on a keyboard) for an overlay in
+   the game's own style: field of view, button prompts, resolution, render scale, PhysX level, bloom, achievements,
+   vibration, fast-forward and start-up options.
+5. **Smoother play on the Deck.** Shorter freezes on loading screens and fewer hitches (video-memory settings tuned
+   for Proton/DXVK), loading movies that keep playing smoothly, and no one-second freeze after pressing Start (an old
+   profiler left on in the game is switched off).
+6. **Deck rumble.** A big rumble when Alice goes into Hysteria, a heavy one when she dies, and ratchet "ticks"
+   while moving through the pause menu.
+7. **Achievement popups.** Styles for Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5 or Alice, real gamerscore
+   values and PlayStation trophy grades, an achievements list, and an unlock sound and vibration.
+8. **Hold-to-fast-forward.** Hold B for 2 seconds to speed up any scene, including long talks you can't skip.
+9. **Faster start-up.** Each intro logo can be skipped with one press, the title screen's animation plays fast so
+   Press START works almost at once, the game no longer looks for thousands of missing language files, and Steam no
+   longer re-runs the game's one-time install check on every launch (about 4 seconds saved).
+10. **Small quality-of-life touches.**
+    - The game's own field of view can be kept in cutscenes.
+    - Brighter, more colourful intro logo movies, and the EA intro's inverted Cheshire Cat on a black background.
+    - No white flash while the game window opens.
+    - The look-at hint says L2 with PlayStation and Deck prompts (the PS3 version said L1).
+    - Achievement pictures are prepared in the background, so the menu doesn't stutter.
+    - A "Restart game" option in the settings menu.
+    - The ReDecked nameplate on the title screen, under the game's logo.
 
 ## Install on a Steam Deck (easy steps)
 
@@ -24,69 +64,6 @@ In the game, press **L3 + R3** (click both sticks) to open the ReDecked settings
 
 **To remove it:** in Desktop Mode, open the ReDecked folder again and double-click **Uninstall ReDecked**.
 Your game goes back to how it was.
-
-## Docked or handheld, it just works
-
-Dock your Steam Deck and play on the TV, and ReDecked adapts the game like a console would. Every time the game
-starts it picks up the screen you're playing on and matches that screen's resolution and refresh rate:
-sharp and smooth on the Deck's own display, and filling the TV properly when docked. You never have to open a
-graphics menu or change settings when you switch between the two.
-
-This isn't something the original game or MadnessPatch does. It's a quality-of-life addition made for ReDecked.
-You can turn it off in the settings (**Display → Match the display**) if you'd rather set things yourself.
-
-## Everything ReDecked adds
-
-These come on top of everything [MadnessPatch](README-MadnessPatch.md) already does.
-
-**Steam Deck look**
-- Steam Deck button prompts by default: L1/R1/L2/R2 instead of LB/RB/LT/RT, plus the Deck's View and Menu buttons.
-- A Steam Deck drawing on the Controls page instead of the Xbox 360 controller.
-- Prompt choice in the settings: Auto, Xbox 360, PlayStation 3 or Steam Deck, switched at once in game (the
-  Controls page drawing changes the next time that page opens).
-- The look-at hint says L2 with PlayStation and Steam Deck prompts (the PS3 version said L1).
-- The ReDecked nameplate on the title screen, under the game's logo.
-
-**Settings menu (L3 + R3, or F1 on a keyboard)**
-- An in-game settings overlay in the game's own style, which works with the controller.
-- Display: field of view, the game's own FOV in cutscenes, button prompts, match the screen's resolution and refresh
-  rate, output resolution, 3D render scale, NVIDIA PhysX effects level, and bloom strength.
-- Achievements: an achievements list, wipe achievements, popup style, popup position, unlock sound, unlock vibration, and
-  a test popup.
-- Vibration: menu ratchet ticks, Hysteria rumble and death rumble.
-- Speed: hold B to fast-forward, and the fast-forward speed.
-- Startup: skip intros with a press, fast title screen, intro movie brightness and colour, and the inverted Cheshire Cat.
-
-**Starting the game**
-- Each intro logo can be skipped with one press (every logo still shows briefly).
-- The title screen's animation plays fast, so Press START works almost at once.
-- Brighter, more colourful intro logo movies.
-- The Cheshire Cat in the EA intro has inverted colours, and the background stays black.
-- No white flash while the game window opens: it stays black until the first picture.
-- Faster start-up: the game no longer looks for thousands of language files that don't exist.
-- About 4 seconds less before the game even starts: Steam no longer re-runs the game's one-time install check
-  (DirectX and language settings) on every launch. Uninstalling, or Steam's **Verify integrity**, brings it back.
-
-**Achievements**
-- Achievement popups in different styles: Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5, or Alice.
-- Real gamerscore values and PlayStation trophy grades in the popups and the achievements list.
-- Unlock sound and vibration (full or a light tap).
-
-**Rumble**
-- Ratchet "ticks" while moving through the pause menu.
-- A big rumble when Alice goes into Hysteria.
-- A heavy rumble when Alice dies.
-
-**Smoother play**
-- Full-resolution textures all the time without running out of memory (the game is 32-bit; texture memory is budgeted).
-- Shorter freezes on loading screens and fewer hitches in game (better video-memory settings for Proton/DXVK).
-- No one-second freeze after pressing Start in the menu (an old profiler tool left on in the game is switched off).
-- Loading movies keep playing smoothly while the game loads.
-- Achievement pictures are prepared in the background, so the menu doesn't stutter.
-- Resolution and frame cap follow your screen, the Deck's or a TV's (see "Docked or handheld" above).
-
-**Fast-forward**
-- Hold B for 2 seconds to speed up any scene, including long talks you can't skip. Let go to return to normal.
 
 ## Building
 
