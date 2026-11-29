@@ -30,8 +30,10 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
    profiler left on in the game is switched off).
 6. **Deck rumble.** A big rumble when Alice goes into Hysteria, a heavy one when she dies, and ratchet "ticks"
    while moving through the pause menu.
-7. **Achievement popups.** Styles for Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5 or Alice, real gamerscore
-   values and PlayStation trophy grades, an achievements list, and an unlock sound and vibration.
+7. **Achievements that feel rewarding.** Every unlock plays an achievement sound and gives a satisfying rumble, so
+   you always feel it when you earn one. Popups come in Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5 or Alice
+   styles, with real gamerscore values, PlayStation trophy grades and an achievements list. You can also wipe your
+   achievements and earn them again; the ones tied to your save file's progress are kept.
 8. **Hold-to-fast-forward, for the cutscenes you can't skip.** Some scenes and long talks in the game can't be
    skipped at all, so ReDecked adds a way through them: hold B for 2 seconds to speed the scene up, and let go to
    return to normal.
