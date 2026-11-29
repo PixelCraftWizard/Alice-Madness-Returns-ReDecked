@@ -32,7 +32,9 @@ These come on top of everything [MadnessPatch](README-MadnessPatch.md) already d
    while moving through the pause menu.
 7. **Achievement popups.** Styles for Steam, Xbox 360, Xbox One / Series, PS3, PS4, PS5 or Alice, real gamerscore
    values and PlayStation trophy grades, an achievements list, and an unlock sound and vibration.
-8. **Hold-to-fast-forward.** Hold B for 2 seconds to speed up any scene, including long talks you can't skip.
+8. **Hold-to-fast-forward, for the cutscenes you can't skip.** Some scenes and long talks in the game can't be
+   skipped at all, so ReDecked adds a way through them: hold B for 2 seconds to speed the scene up, and let go to
+   return to normal.
 9. **Faster start-up.** Each intro logo can be skipped with one press, the title screen's animation plays fast so
    Press START works almost at once, the game no longer looks for thousands of missing language files, and Steam no
    longer re-runs the game's one-time install check on every launch (about 4 seconds saved).
